@@ -152,6 +152,14 @@ AudioMediaPlayer::AudioMediaPlayer(apu::AudioSystem* audio_system,
 
 AudioMediaPlayer::~AudioMediaPlayer() {
   Stop();
+  // The worker may be waiting for a resume: wake it to see it must exit, and
+  // join it before the fences it waits on are destroyed.
+  if (worker_thread_) {
+    worker_running_ = false;
+    resume_fence_.Signal();
+    xe::threading::Wait(worker_thread_.get(), false);
+    worker_thread_.reset();
+  }
   DeleteDriver();
 };
 
