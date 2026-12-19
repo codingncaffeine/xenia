@@ -435,7 +435,13 @@ bool ParsePress(const std::string& spec, Press& press) {
 }
 
 unsigned ButtonId(const std::string& name) {
+  // a/b/x/y are the RetroPad's (SNES positions); xa/xb/xx/xy are the 360
+  // pad's buttons, which the core maps from the opposite RetroPad ones.
   static const std::pair<const char*, unsigned> kNames[] = {
+      {"xa", RETRO_DEVICE_ID_JOYPAD_B},
+      {"xb", RETRO_DEVICE_ID_JOYPAD_A},
+      {"xx", RETRO_DEVICE_ID_JOYPAD_Y},
+      {"xy", RETRO_DEVICE_ID_JOYPAD_X},
       {"a", RETRO_DEVICE_ID_JOYPAD_A},
       {"b", RETRO_DEVICE_ID_JOYPAD_B},
       {"x", RETRO_DEVICE_ID_JOYPAD_X},
