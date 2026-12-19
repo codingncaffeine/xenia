@@ -139,6 +139,14 @@ class Emulator {
 
   void ShowCrashDialog(ui::CrashReport report);
 
+  // A host without a window gets the crash reports Xenia would show in its
+  // dialogs, with the title's details added, from the thread that crashed
+  // (a guest crash, a kernel bug check, a lost graphics device).
+  using HostCrashReporter = std::function<void(const ui::CrashReport& report)>;
+  void set_host_crash_reporter(HostCrashReporter reporter) {
+    host_crash_reporter_ = std::move(reporter);
+  }
+
   // For crashes where ImGui can't be drawn anymore, such as a host GPU loss.
   // Blocks until the dialog is closed. Returns false without showing anything
   // if there's no display window.
@@ -354,6 +362,10 @@ class Emulator {
  public:
   xe::Delegate<uint32_t, const std::string_view> on_launch;
   xe::Delegate<bool> on_shader_storage_initialization;
+  // A new achievement unlock, as "Achievement unlocked: 10G - Name", for a
+  // host that shows its own notifications (no display window). Called on the
+  // guest thread that earned it.
+  xe::Delegate<const std::string_view> on_achievement_earned;
   xe::Delegate<> on_patch_apply;
   xe::Delegate<> on_terminate;
   xe::Delegate<> on_exit;
@@ -385,6 +397,7 @@ class Emulator {
 
   ui::Window* display_window_ = nullptr;
   ui::ImGuiDrawer* imgui_drawer_ = nullptr;
+  HostCrashReporter host_crash_reporter_;
 
   std::unique_ptr<Memory> memory_;
 

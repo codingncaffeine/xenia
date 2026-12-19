@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string_util.h"
 #include "xenia/emulator.h"
@@ -21,17 +22,21 @@
 #include "xenia/gpu/null/null_graphics_system.h"
 #include "xenia/gpu/vulkan/vulkan_command_processor.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/libretro/audio.h"
 #include "xenia/libretro/graphics_system.h"
 #include "xenia/libretro/input.h"
+#include "xenia/ui/imgui_crash_dialog.h"
 #include "xenia/ui/vulkan/vulkan_presenter.h"
 #include "xenia/ui/vulkan/vulkan_provider.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/virtual_file_system.h"
 #include "xenia/xbox.h"
+
+DECLARE_int32(draw_resolution_scale_x);
 
 namespace xe {
 namespace libretro {
@@ -247,6 +252,89 @@ bool Session::BuildingShaders() const {
   return command_processor && command_processor->IsCreatingPipelines();
 }
 
+std::vector<Notification> Session::TakeNotifications() {
+  std::lock_guard<std::mutex> lock(notification_mutex_);
+  return std::exchange(notifications_, {});
+}
+
+void Session::Notify(Notification notification) {
+  std::lock_guard<std::mutex> lock(notification_mutex_);
+  notifications_.push_back(std::move(notification));
+}
+
+std::string Session::fatal_reason() const {
+  std::lock_guard<std::mutex> lock(notification_mutex_);
+  return fatal_reason_;
+}
+
+// The report Xenia would show in its crash dialog goes to the log, with what a
+// bug report needs that the report leaves out (the GPU and its driver, the
+// internal resolution); the player gets a plain sentence.
+void Session::OnCrashReport(const ui::CrashReport& report) {
+  std::string text = ui::FormatCrashReport(report);
+  if (has_vulkan_ && emulator_->graphics_system()) {
+    auto* provider = static_cast<ui::vulkan::VulkanProvider*>(
+        emulator_->graphics_system()->provider());
+    if (provider && provider->vulkan_device()) {
+      const auto& properties = provider->vulkan_device()->properties();
+      const uint32_t v = properties.driverVersion;
+      // NVIDIA packs its driver version as 10.8.8.6 bits; the others use the
+      // Vulkan version layout.
+      const std::string driver =
+          properties.vendorID == 0x10DE
+              ? fmt::format("{}.{}.{}", v >> 22, (v >> 14) & 0xFF,
+                            (v >> 6) & 0xFF)
+              : fmt::format("{}.{}.{}", VK_API_VERSION_MAJOR(v),
+                            VK_API_VERSION_MINOR(v), VK_API_VERSION_PATCH(v));
+      text += fmt::format(
+          "GPU: {} (vendor {:04X}, device {:04X}), driver {}, Vulkan {}.{}\n",
+          properties.deviceName, properties.vendorID, properties.deviceID,
+          driver, VK_API_VERSION_MAJOR(properties.apiVersion),
+          VK_API_VERSION_MINOR(properties.apiVersion));
+    }
+  }
+  text +=
+      fmt::format("Internal resolution: {}x\n", cvars::draw_resolution_scale_x);
+  XELOGE("Xenia for Emutastic: crash report\n{}", text);
+  xe::FlushLog();
+  crash_reported_ = true;
+
+  if (report.heading == "The graphics device was lost") {
+    std::lock_guard<std::mutex> lock(notification_mutex_);
+    fatal_reason_ =
+        "the graphics driver stopped responding (the GPU hung or crashed); a "
+        "lower Internal Resolution may help";
+  } else {
+    // A guest crash or a kernel bug check: Xenia stops the thread, and the
+    // game may stop responding or go on without it.
+    Notify(
+        {"The game crashed in Xenia and may stop responding. The details "
+         "are in the log.",
+         20000, 3});
+  }
+}
+
+void Session::EarnFirstLockedAchievement() {
+  kernel::KernelState* kernel = emulator_ ? emulator_->kernel_state() : nullptr;
+  if (!kernel || !emulator_->is_title_open()) {
+    return;
+  }
+  const auto user = kernel->xam_state()->GetUserProfile(uint32_t(0));
+  if (!user) {
+    return;
+  }
+  auto* achievements = kernel->achievement_manager();
+  for (const auto& achievement : achievements->GetTitleAchievements(
+           user->xuid(), emulator_->title_id())) {
+    if (!achievement.IsUnlocked()) {
+      achievements->EarnAchievement(user->xuid(), emulator_->title_id(),
+                                    achievement.achievement_id);
+      return;
+    }
+  }
+  XELOGW("Xenia for Emutastic: no locked achievement to unlock");
+}
+
 std::unique_ptr<Session> Session::Start(
     const SessionPaths& paths, const std::filesystem::path& game,
     const SessionSettings& settings,
@@ -262,6 +350,15 @@ std::unique_ptr<Session> Session::Start(
   emulator.on_shader_storage_initialization.AddListener(
       [raw = session.get()](bool loading) {
         raw->loading_shader_storage_ = loading;
+      });
+  emulator.on_achievement_earned.AddListener(
+      [raw = session.get()](const std::string_view text) {
+        XELOGI("Xenia for Emutastic: {}", text);
+        raw->Notify({std::string(text), 5000, 2});
+      });
+  emulator.set_host_crash_reporter(
+      [raw = session.get()](const ui::CrashReport& report) {
+        raw->OnCrashReport(report);
       });
   X_STATUS result = emulator.Setup(
       nullptr, nullptr, true, session->has_vulkan_,

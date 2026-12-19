@@ -71,15 +71,22 @@ void AchievementManager::EarnAchievement(const uint64_t xuid,
   default_achievements_backend_->EarnAchievement(xuid, title_id,
                                                  achievement_id);
 
-  if (!cvars::show_achievement_notification) {
-    return;
-  }
-
   const auto achievement = default_achievements_backend_->GetAchievementInfo(
       xuid, title_id, achievement_id);
 
   if (!achievement) {
     // Something went really wrong!
+    return;
+  }
+
+  Emulator* emulator = kernel_state()->emulator();
+  if (!emulator->display_window()) {
+    emulator->on_achievement_earned(
+        fmt::format("Achievement unlocked: {}G - {}", achievement->gamerscore,
+                    xe::to_utf8(achievement->achievement_name)));
+  }
+
+  if (!cvars::show_achievement_notification) {
     return;
   }
   ShowAchievementEarnedNotification(&achievement.value());

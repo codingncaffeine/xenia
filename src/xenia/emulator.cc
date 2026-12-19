@@ -1539,6 +1539,10 @@ void Emulator::AddCrashReportContext(ui::CrashReport& report) {
 
 void Emulator::ShowCrashDialog(ui::CrashReport report) {
   if (!display_window_ || !imgui_drawer_) {
+    if (!display_window_ && host_crash_reporter_) {
+      AddCrashReportContext(report);
+      host_crash_reporter_(report);
+    }
     return;
   }
 
@@ -1551,6 +1555,10 @@ void Emulator::ShowCrashDialog(ui::CrashReport report) {
 
 bool Emulator::ShowNativeCrashDialog(ui::CrashReport report) {
   if (!display_window_) {
+    if (host_crash_reporter_) {
+      AddCrashReportContext(report);
+      host_crash_reporter_(report);
+    }
     return false;
   }
 

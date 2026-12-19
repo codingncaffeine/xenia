@@ -37,12 +37,15 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/emulator.h"
+#include "xenia/gpu/graphics_system.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/libretro/audio.h"
 #include "xenia/libretro/content.h"
 #include "xenia/libretro/input.h"
 #include "xenia/libretro/session.h"
 #include "xenia/libretro/video.h"
+#include "xenia/ui/imgui_crash_dialog.h"
 #include "xenia/ui/vulkan/vulkan_provider.h"
 #if XE_ARCH_AMD64
 #include "xenia/base/platform_amd64.h"
@@ -472,7 +475,22 @@ RETRO_API void retro_init() {
   // reason goes to the frontend's log, marked so a frontend can find it, and
   // Xenia shows no dialog of its own: the frontend owns the user interface.
   xe::SetFatalErrorHandler([](std::string_view message) {
-    Log(RETRO_LOG_ERROR, "Fatal error: %s", std::string(message).c_str());
+    std::string reason(message);
+    if (session) {
+      // The session's crash report (title, GPU, driver) is logged first; a
+      // fatal error without one gets it here.
+      if (!session->crash_reported() && session->emulator()) {
+        xe::ui::CrashReport report;
+        report.heading = "A fatal error occurred";
+        report.details.emplace_back("Error", reason);
+        session->emulator()->ShowNativeCrashDialog(std::move(report));
+      }
+      if (std::string plain = session->fatal_reason(); !plain.empty()) {
+        XELOGE("Xenia for Emutastic: fatal error: {}", reason);
+        reason = std::move(plain);
+      }
+    }
+    Log(RETRO_LOG_ERROR, "Fatal error: %s", reason.c_str());
     return true;
   });
   logging_ready = true;
@@ -610,13 +628,40 @@ RETRO_API void retro_unload_game() {
 
 // Test switch: XFE_FATAL_AT_FRAME=N raises a fatal error at the game's N-th
 // frame, the way Xenia stops on an error it cannot recover from, so a
-// frontend's handling of it can be checked.
+// frontend's handling of it can be checked. N:gpu reports a lost graphics
+// device instead, through the path a real one takes.
 unsigned long FatalTestFrame() {
   static const unsigned long frame = [] {
     const char* value = std::getenv("XFE_FATAL_AT_FRAME");
     return value ? std::strtoul(value, nullptr, 10) : 0ul;
   }();
   return frame;
+}
+bool FatalTestIsGpuLoss() {
+  const char* value = std::getenv("XFE_FATAL_AT_FRAME");
+  return value && std::strstr(value, ":gpu");
+}
+
+// Shows `text` in the frontend's message area for `duration_ms`
+// (SET_MESSAGE_EXT, or SET_MESSAGE when the frontend only has that).
+void SendFrontendMessage(const char* text, unsigned duration_ms,
+                         unsigned priority) {
+  unsigned version = 0;
+  if (environ_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION, &version) &&
+      version >= 1) {
+    retro_message_ext message{};
+    message.msg = text;
+    message.duration = duration_ms;
+    message.priority = priority;
+    message.level = RETRO_LOG_INFO;
+    message.target = RETRO_MESSAGE_TARGET_OSD;
+    message.type = RETRO_MESSAGE_TYPE_NOTIFICATION;
+    message.progress = -1;
+    environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message);
+  } else {
+    retro_message message{text, std::max(1u, duration_ms * 60 / 1000)};
+    environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+  }
 }
 
 // "Building shader cache..." in the frontend's message area while Xenia loads
@@ -633,28 +678,37 @@ void ShaderNotice() {
   if (building_checks < 2) {
     return;
   }
-  static const char kText[] = "Building shader cache...";
-  unsigned version = 0;
-  if (environ_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION, &version) &&
-      version >= 1) {
-    retro_message_ext message{};
-    message.msg = kText;
-    message.duration = 1000;
-    message.priority = 1;
-    message.level = RETRO_LOG_INFO;
-    message.target = RETRO_MESSAGE_TARGET_OSD;
-    message.type = RETRO_MESSAGE_TYPE_NOTIFICATION;
-    message.progress = -1;
-    environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message);
-  } else {
-    retro_message message{kText, 60};
-    environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+  SendFrontendMessage("Building shader cache...", 1000, 1);
+}
+
+// Achievement unlocks (PLAN D14) and crash notices, above the shader notice.
+void SendNotifications() {
+  for (const xe::libretro::Notification& notification :
+       session->TakeNotifications()) {
+    SendFrontendMessage(notification.text.c_str(), notification.duration_ms,
+                        notification.priority);
   }
+}
+
+// Test switch: XFE_ACHIEVEMENT_AT_FRAME=N unlocks the title's first locked
+// achievement at the N-th frame, so the notification path can be checked
+// without playing to one.
+unsigned long AchievementTestFrame() {
+  static const unsigned long frame = [] {
+    const char* value = std::getenv("XFE_ACHIEVEMENT_AT_FRAME");
+    return value ? std::strtoul(value, nullptr, 10) : 0ul;
+  }();
+  return frame;
 }
 
 RETRO_API void retro_run() {
   static unsigned long frames_run = 0;
   if (FatalTestFrame() && ++frames_run == FatalTestFrame()) {
+    if (FatalTestIsGpuLoss() && session && session->emulator() &&
+        session->emulator()->graphics_system()) {
+      session->emulator()->graphics_system()->OnHostGpuLossFromAnyThread(
+          false, "test (XFE_FATAL_AT_FRAME)");
+    }
     xe::FatalError("Test fatal error (XFE_FATAL_AT_FRAME)");
   }
   if (input_poll_cb) {
@@ -667,7 +721,12 @@ RETRO_API void retro_run() {
   }
   if (session) {
     session->Ran();
+    static unsigned long session_frames = 0;
+    if (AchievementTestFrame() && ++session_frames == AchievementTestFrame()) {
+      session->EarnFirstLockedAchievement();
+    }
     ShaderNotice();
+    SendNotifications();
   }
   xe::libretro::input::Poll(input_state_cb, rumble_cb, input_options);
   if (hw_video) {
