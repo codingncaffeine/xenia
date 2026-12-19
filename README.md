@@ -14,10 +14,10 @@ manual folder work.
 
 ## Status
 
-Early work, with no release yet. Phases 0 to 8 are done: games run in
+Early work, with no release yet. Phases 0 to 9 are done: games run in
 Emutastic for Linux at full speed with picture, sound, four controllers, saves
-and a console profile, and DLC and title updates install per game, also while
-the game runs.
+and a console profile, DLC and title updates install per game, also while the
+game runs, and achievements, recordings and crash reasons show in Emutastic.
 Progress follows the plan below, one phase at a time.
 
 | Phase | What it brings |
