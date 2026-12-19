@@ -31,7 +31,7 @@ constexpr uint32_t kRepeatRateMs = 100;
 // Where an analog input becomes a keystroke (the SDL driver's thresholds).
 constexpr int16_t kThumbThreshold = 0x4E00;
 constexpr uint8_t kTriggerThreshold = 0x1F;
-// Frames Select + Start are held before Guide is pressed (one second).
+// Frames Back + Start are held before Guide is pressed (one second).
 constexpr unsigned kGuideChordFrames = 60;
 // A steady rumble is sent again this often (frames): frontends may run a
 // motor for a few seconds per call (Emutastic: five).

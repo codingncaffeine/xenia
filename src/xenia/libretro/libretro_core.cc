@@ -106,7 +106,7 @@ const retro_variable kVariables[] = {
     {kOptionScale, "Internal resolution (next game); 1x|2x|3x"},
     {kOptionControllers, "Controllers connected; 1|2|3|4"},
     {kOptionGuideChord,
-     "Guide button: hold Select + Start for a second; enabled|disabled"},
+     "Guide button: hold Back + Start for a second; enabled|disabled"},
     {kOptionLanguage,
      "Console language (next game); English|Japanese|German|French|Spanish|"
      "Italian|Korean|Traditional Chinese|Portuguese|Polish|Russian|Swedish|"

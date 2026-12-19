@@ -31,7 +31,7 @@ std::unique_ptr<hid::InputDriver> CreateDriver(ui::Window* window,
 struct PollOptions {
   // Pads 1 to `connected` are plugged in; the guest sees the others empty.
   unsigned connected = 1;
-  // Holding Select + Start for a second presses Guide.
+  // Holding Back (the RetroPad's Select) + Start for a second presses Guide.
   bool guide_chord = true;
 };
 
