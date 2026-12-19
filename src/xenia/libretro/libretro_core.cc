@@ -159,6 +159,7 @@ class RetroLogSink final : public xe::LogSink {
   void Emit(std::string_view line) {
     if (line.size() > 2 && line[1] == '>') {
       switch (line[0]) {
+        case 'x':  // fatal: the emulator stops after it
         case '!':
           level_ = RETRO_LOG_ERROR;
           break;
@@ -467,6 +468,13 @@ RETRO_API void retro_init() {
   cvars::headless = true;
   xe::InitializeLogging("xenia_emutastic");
   xe::AddLogSink(std::make_unique<RetroLogSink>());
+  // A fatal error ends the process right after this (Xenia cannot go on). The
+  // reason goes to the frontend's log, marked so a frontend can find it, and
+  // Xenia shows no dialog of its own: the frontend owns the user interface.
+  xe::SetFatalErrorHandler([](std::string_view message) {
+    Log(RETRO_LOG_ERROR, "Fatal error: %s", std::string(message).c_str());
+    return true;
+  });
   logging_ready = true;
   frame.assign(size_t(kWidth) * kHeight, 0xFF000000u);
 }
@@ -479,6 +487,7 @@ RETRO_API void retro_deinit() {
     xe::libretro::content::CloseIdle();
   }
   xe::libretro::video::Reset();
+  xe::SetFatalErrorHandler(nullptr);
   if (logging_ready) {
     xe::ShutdownLogging();
     logging_ready = false;
@@ -599,7 +608,22 @@ RETRO_API void retro_unload_game() {
 #endif
 }
 
+// Test switch: XFE_FATAL_AT_FRAME=N raises a fatal error at the game's N-th
+// frame, the way Xenia stops on an error it cannot recover from, so a
+// frontend's handling of it can be checked.
+unsigned long FatalTestFrame() {
+  static const unsigned long frame = [] {
+    const char* value = std::getenv("XFE_FATAL_AT_FRAME");
+    return value ? std::strtoul(value, nullptr, 10) : 0ul;
+  }();
+  return frame;
+}
+
 RETRO_API void retro_run() {
+  static unsigned long frames_run = 0;
+  if (FatalTestFrame() && ++frames_run == FatalTestFrame()) {
+    xe::FatalError("Test fatal error (XFE_FATAL_AT_FRAME)");
+  }
   if (input_poll_cb) {
     input_poll_cb();
   }
