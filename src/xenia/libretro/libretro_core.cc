@@ -587,6 +587,9 @@ RETRO_API void retro_run() {
       options_changed) {
     ReadInputOptions();
   }
+  if (session) {
+    session->Ran();
+  }
   xe::libretro::input::Poll(input_state_cb, rumble_cb, input_options);
   if (hw_video) {
     xe::libretro::video::Frame(session ? session->presenter() : nullptr, kFps);

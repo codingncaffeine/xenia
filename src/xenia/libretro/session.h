@@ -10,10 +10,14 @@
 #ifndef XENIA_LIBRETRO_SESSION_H_
 #define XENIA_LIBRETRO_SESSION_H_
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 namespace xe {
 class Emulator;
@@ -66,11 +70,28 @@ class Session {
   // The presenter that keeps the guest output; null with the null GPU.
   ui::vulkan::VulkanPresenter* presenter() const;
 
+  // Called at the start of every retro_run. When the frontend stops calling
+  // it (its menu is open, it is paused) the emulator is paused after
+  // kPauseAfter, so the game's clock and sound stop with it (PLAN D6); the
+  // next call resumes it.
+  void Ran();
+  static constexpr std::chrono::milliseconds kPauseAfter{100};
+  bool paused() const;
+
  private:
   Session() = default;
+  void WatchForPause();
 
   std::unique_ptr<Emulator> emulator_;
   bool has_vulkan_ = false;
+
+  mutable std::mutex pause_mutex_;
+  std::condition_variable pause_wake_;
+  std::chrono::steady_clock::time_point last_run_ =
+      std::chrono::steady_clock::now();
+  bool paused_ = false;
+  bool stopping_ = false;
+  std::thread pause_watch_;
 };
 
 }  // namespace libretro

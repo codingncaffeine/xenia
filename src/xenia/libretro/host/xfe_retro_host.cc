@@ -34,6 +34,9 @@
 //   --option KEY=VALUE     a core option's value
 //   --option@F KEY=VALUE   change an option before frame F
 //   --reset@F              retro_reset before frame F
+//   --stall@F MS           no retro_run for MS milliseconds before frame F
+//                          (F = --frames: after the last frame, before the
+//                          unload), as a frontend's open menu does
 //   --profile NAME         player 1's profile name (xfe_set_profile_name)
 //   --wav FILE             the last game's audio as a 48 kHz stereo WAV
 //   --realtime             no faster than the core's frame rate
@@ -136,7 +139,8 @@ bool Resolve(Library lib, const char* name, T& out) {
 // ---- Frontend state --------------------------------------------------------
 
 std::string system_dir;
-std::string profile_name;  // --profile
+std::string profile_name;                           // --profile
+std::vector<std::pair<unsigned, unsigned>> stalls;  // --stall@F MS
 std::string save_dir;
 std::vector<uint8_t> last_frame;
 unsigned last_w = 0, last_h = 0;
@@ -616,7 +620,8 @@ int main(int argc, char** argv) {
         "usage: xfe-retro-host CORE SYSTEM_DIR [GAME ...] [--frames "
         "N] [--rounds N] [--reload-lib] [--check-teardown] "
         "[--png-every K DIR] [--press [pN:]INPUT[=V]@A-B] [--option K=V] "
-        "[--option@F K=V] [--reset@F] [--profile NAME] [--wav FILE] "
+        "[--option@F K=V] [--reset@F] [--stall@F MS] [--profile NAME] [--wav "
+        "FILE] "
         "[--realtime] "
         "[--dump-maps DIR] [--no-hw-video] [--validate]\n");
     return 2;
@@ -668,6 +673,9 @@ int main(int argc, char** argv) {
       if (eq != std::string::npos) {
         options.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
       }
+    } else if (a.rfind("--stall@", 0) == 0 && i + 1 < argc) {
+      stalls.emplace_back(unsigned(std::atoi(a.c_str() + 8)),
+                          unsigned(std::atoi(argv[++i])));
     } else if (a.rfind("--reset@", 0) == 0) {
       resets.push_back(unsigned(std::atoi(a.c_str() + 8)));
     } else if (a == "--dump-maps" && i + 1 < argc) {
@@ -735,9 +743,22 @@ int main(int argc, char** argv) {
       last_frame.clear();
       wav_samples.clear();
       const std::string stem = std::filesystem::path(game).stem().string();
-      const auto t0 = std::chrono::steady_clock::now();
+      auto t0 = std::chrono::steady_clock::now();
       double slowest_ms = 0;
+      // A stall: no retro_run for a while; realtime pacing carries on after
+      // it instead of catching up.
+      auto stall = [&](unsigned at) {
+        for (const auto& [frame, ms] : stalls) {
+          if (frame == at) {
+            std::printf("frame %u: no retro_run for %u ms\n", at, ms);
+            std::fflush(stdout);
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+            t0 += std::chrono::milliseconds(ms);
+          }
+        }
+      };
       for (current_frame = 0; current_frame < frames; ++current_frame) {
+        stall(current_frame);
         if (std::find(resets.begin(), resets.end(), current_frame) !=
             resets.end()) {
           std::printf("frame %u: retro_reset\n", current_frame);
@@ -796,6 +817,7 @@ int main(int argc, char** argv) {
           (unsigned long long)video_calls, (unsigned long long)hw_frames,
           (unsigned long long)dupe_frames, last_w, last_h,
           (unsigned long long)audio_frames, (unsigned long long)audio_nonzero);
+      stall(frames);
       core.unload_game();
       // Emutastic's order: the game, then context_destroy and the device.
       hw_vulkan::Destroy();

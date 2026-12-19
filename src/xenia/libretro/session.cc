@@ -172,8 +172,21 @@ void SignInPlayerOne(Emulator& emulator, const std::string& name) {
 }  // namespace
 
 Session::~Session() {
+  if (pause_watch_.joinable()) {
+    {
+      std::lock_guard<std::mutex> lock(pause_mutex_);
+      stopping_ = true;
+    }
+    pause_wake_.notify_all();
+    pause_watch_.join();
+  }
   if (!emulator_) {
     return;
+  }
+  // The title is terminated running: a paused emulator's threads are
+  // suspended and could not finish.
+  if (emulator_->is_paused()) {
+    emulator_->Resume();
   }
   if (emulator_->is_title_open()) {
     XELOGI("Xenia for Emutastic: terminating the title");
@@ -182,6 +195,35 @@ Session::~Session() {
   XELOGI("Xenia for Emutastic: destroying the emulator");
   emulator_.reset();
   XELOGI("Xenia for Emutastic: emulator destroyed");
+}
+
+void Session::Ran() {
+  std::lock_guard<std::mutex> lock(pause_mutex_);
+  last_run_ = std::chrono::steady_clock::now();
+  if (paused_) {
+    emulator_->Resume();
+    paused_ = false;
+    XELOGI("Xenia for Emutastic: resumed (the frontend runs again)");
+  }
+}
+
+bool Session::paused() const {
+  std::lock_guard<std::mutex> lock(pause_mutex_);
+  return paused_;
+}
+
+void Session::WatchForPause() {
+  std::unique_lock<std::mutex> lock(pause_mutex_);
+  while (!stopping_) {
+    pause_wake_.wait_for(lock, kPauseAfter / 4);
+    if (stopping_ || paused_ ||
+        std::chrono::steady_clock::now() - last_run_ < kPauseAfter) {
+      continue;
+    }
+    emulator_->Pause();
+    paused_ = true;
+    XELOGI("Xenia for Emutastic: paused (the frontend stopped running)");
+  }
 }
 
 ui::vulkan::VulkanPresenter* Session::presenter() const {
@@ -240,6 +282,9 @@ std::unique_ptr<Session> Session::Start(
     xe::FlushLog();
     return nullptr;
   }
+  session->last_run_ = std::chrono::steady_clock::now();
+  session->pause_watch_ =
+      std::thread([raw = session.get()] { raw->WatchForPause(); });
   return session;
 }
 
