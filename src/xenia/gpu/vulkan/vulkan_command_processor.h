@@ -55,6 +55,11 @@ class VulkanCommandProcessor final : public CommandProcessor {
 #include "../pm4_command_processor_declare.h"
 #undef OVERRIDING_BASE_CMDPROCESSOR
  public:
+  // Whether pipelines are being created in the background (new shaders).
+  bool IsCreatingPipelines() const {
+    return pipeline_cache_ && pipeline_cache_->IsCreatingPipelines();
+  }
+
   // Single-descriptor layouts for use within a single frame.
   enum class SingleTransientDescriptorLayout {
     kStorageBufferCompute,

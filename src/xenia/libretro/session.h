@@ -10,6 +10,7 @@
 #ifndef XENIA_LIBRETRO_SESSION_H_
 #define XENIA_LIBRETRO_SESSION_H_
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -78,12 +79,17 @@ class Session {
   static constexpr std::chrono::milliseconds kPauseAfter{100};
   bool paused() const;
 
+  // Whether Xenia is building shaders: loading the stored ones as the game
+  // starts, or creating new ones in the background.
+  bool BuildingShaders() const;
+
  private:
   Session() = default;
   void WatchForPause();
 
   std::unique_ptr<Emulator> emulator_;
   bool has_vulkan_ = false;
+  std::atomic<bool> loading_shader_storage_{false};
 
   mutable std::mutex pause_mutex_;
   std::condition_variable pause_wake_;

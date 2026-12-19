@@ -619,6 +619,39 @@ unsigned long FatalTestFrame() {
   return frame;
 }
 
+// "Building shader cache..." in the frontend's message area while Xenia loads
+// the stored shaders or creates new ones for more than half a second (two
+// checks in a row; a short burst mid-game would only flicker). Re-sent while
+// it lasts, so it goes about a second after the building ends.
+void ShaderNotice() {
+  static unsigned runs = 0;
+  static unsigned building_checks = 0;
+  if (++runs % 15 != 0) {
+    return;
+  }
+  building_checks = session->BuildingShaders() ? building_checks + 1 : 0;
+  if (building_checks < 2) {
+    return;
+  }
+  static const char kText[] = "Building shader cache...";
+  unsigned version = 0;
+  if (environ_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION, &version) &&
+      version >= 1) {
+    retro_message_ext message{};
+    message.msg = kText;
+    message.duration = 1000;
+    message.priority = 1;
+    message.level = RETRO_LOG_INFO;
+    message.target = RETRO_MESSAGE_TARGET_OSD;
+    message.type = RETRO_MESSAGE_TYPE_NOTIFICATION;
+    message.progress = -1;
+    environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message);
+  } else {
+    retro_message message{kText, 60};
+    environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+  }
+}
+
 RETRO_API void retro_run() {
   static unsigned long frames_run = 0;
   if (FatalTestFrame() && ++frames_run == FatalTestFrame()) {
@@ -634,6 +667,7 @@ RETRO_API void retro_run() {
   }
   if (session) {
     session->Ran();
+    ShaderNotice();
   }
   xe::libretro::input::Poll(input_state_cb, rumble_cb, input_options);
   if (hw_video) {

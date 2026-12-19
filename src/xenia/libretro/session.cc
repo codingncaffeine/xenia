@@ -19,6 +19,7 @@
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/null/null_graphics_system.h"
+#include "xenia/gpu/vulkan/vulkan_command_processor.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -234,6 +235,18 @@ ui::vulkan::VulkanPresenter* Session::presenter() const {
       emulator_->graphics_system()->presenter());
 }
 
+bool Session::BuildingShaders() const {
+  if (loading_shader_storage_) {
+    return true;
+  }
+  if (!emulator_ || !has_vulkan_ || !emulator_->graphics_system()) {
+    return false;
+  }
+  auto* command_processor = static_cast<gpu::vulkan::VulkanCommandProcessor*>(
+      emulator_->graphics_system()->command_processor());
+  return command_processor && command_processor->IsCreatingPipelines();
+}
+
 std::unique_ptr<Session> Session::Start(
     const SessionPaths& paths, const std::filesystem::path& game,
     const SessionSettings& settings,
@@ -246,6 +259,10 @@ std::unique_ptr<Session> Session::Start(
   // The factory runs once, inside Setup.
   auto* pending_provider = &provider;
 
+  emulator.on_shader_storage_initialization.AddListener(
+      [raw = session.get()](bool loading) {
+        raw->loading_shader_storage_ = loading;
+      });
   X_STATUS result = emulator.Setup(
       nullptr, nullptr, true, session->has_vulkan_,
       [](cpu::Processor* processor) -> std::unique_ptr<apu::AudioSystem> {
