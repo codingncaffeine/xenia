@@ -98,9 +98,15 @@ void EntryTable::MarkFailed(Entry* entry) {
 
 void EntryTable::Delete(uint32_t address) {
   auto global_lock = global_critical_region_.Acquire();
-  // doesnt this leak memory by not deleting the entry?
   uint32_t idx = map_.IndexForKey(address);
   if (idx != map_.size() && *map_.KeyAt(idx) == address) {
+    // The table owns its entries (see the destructor). One still being
+    // compiled is in use by the compiling thread, which marks it when done:
+    // that one is dropped from the table but kept.
+    Entry* entry = *map_.ValueAt(idx);
+    if (entry->status != Entry::STATUS_COMPILING) {
+      delete entry;
+    }
     map_.EraseAt(idx);
   }
 }
@@ -110,6 +116,7 @@ void EntryTable::DeleteFailed() {
 
   for (uint32_t idx = map_.size(); idx-- > 0;) {
     if (map_.Values()[idx]->status == Entry::STATUS_FAILED) {
+      delete map_.Values()[idx];
       map_.EraseAt(idx);
     }
   }
