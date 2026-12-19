@@ -9,12 +9,14 @@
 
 #include "xenia/ui/vulkan/vulkan_instance.h"
 
+#include <algorithm>
 #include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "xenia/base/assert.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
@@ -534,8 +536,76 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
   return vulkan_instance;
 }
 
+std::unique_ptr<VulkanInstance> VulkanInstance::CreateFromExternal(
+    const VkInstance instance,
+    const PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+    const uint32_t api_version) {
+  assert_not_null(instance);
+  assert_not_null(get_instance_proc_addr);
+  std::unique_ptr<VulkanInstance> vulkan_instance(new VulkanInstance());
+  vulkan_instance->instance_ = instance;
+  vulkan_instance->owns_instance_ = false;
+
+  Functions& ifn = vulkan_instance->functions_;
+  ifn.vkGetInstanceProcAddr = get_instance_proc_addr;
+  bool functions_loaded = true;
+  functions_loaded &=
+      (ifn.vkDestroyInstance = reinterpret_cast<PFN_vkDestroyInstance>(
+           ifn.vkGetInstanceProcAddr(instance, "vkDestroyInstance"))) !=
+      nullptr;
+  functions_loaded &=
+      (ifn.vkCreateInstance = reinterpret_cast<PFN_vkCreateInstance>(
+           ifn.vkGetInstanceProcAddr(nullptr, "vkCreateInstance"))) != nullptr;
+  ifn.vkEnumerateInstanceExtensionProperties =
+      reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+          ifn.vkGetInstanceProcAddr(nullptr,
+                                    "vkEnumerateInstanceExtensionProperties"));
+  ifn.vkEnumerateInstanceLayerProperties =
+      reinterpret_cast<PFN_vkEnumerateInstanceLayerProperties>(
+          ifn.vkGetInstanceProcAddr(nullptr,
+                                    "vkEnumerateInstanceLayerProperties"));
+  ifn.vkEnumerateInstanceVersion =
+      reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+          ifn.vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
+
+  // The version the instance was made for, but no higher than the loader's.
+  uint32_t loader_version = VK_MAKE_API_VERSION(0, 1, 0, 0);
+  if (ifn.vkEnumerateInstanceVersion) {
+    ifn.vkEnumerateInstanceVersion(&loader_version);
+  }
+  vulkan_instance->api_version_ = std::min(api_version, loader_version);
+  vulkan_instance->extensions_.ext_1_1_KHR_get_physical_device_properties2 =
+      vulkan_instance->api_version_ >= VK_MAKE_API_VERSION(0, 1, 1, 0);
+
+#define XE_UI_VULKAN_FUNCTION(name)                                          \
+  functions_loaded &=                                                        \
+      (ifn.name = PFN_##name(ifn.vkGetInstanceProcAddr(instance, #name))) != \
+      nullptr;
+#include "xenia/ui/vulkan/functions/instance_1_0.inc"
+#define XE_UI_VULKAN_FUNCTION_PROMOTED(extension_name, core_name) \
+  functions_loaded &=                                             \
+      (ifn.core_name = PFN_##core_name(                           \
+           ifn.vkGetInstanceProcAddr(instance, #core_name))) != nullptr;
+  if (vulkan_instance->extensions_
+          .ext_1_1_KHR_get_physical_device_properties2) {
+#include "xenia/ui/vulkan/functions/instance_1_1_khr_get_physical_device_properties2.inc"
+  }
+#undef XE_UI_VULKAN_FUNCTION_PROMOTED
+#undef XE_UI_VULKAN_FUNCTION
+
+  if (!functions_loaded) {
+    XELOGE("Failed to get the host's Vulkan instance function pointers");
+    return nullptr;
+  }
+  XELOGI("Vulkan instance from the host, API version {}.{}.{}",
+         VK_VERSION_MAJOR(vulkan_instance->api_version_),
+         VK_VERSION_MINOR(vulkan_instance->api_version_),
+         VK_VERSION_PATCH(vulkan_instance->api_version_));
+  return vulkan_instance;
+}
+
 VulkanInstance::~VulkanInstance() {
-  if (instance_) {
+  if (instance_ && owns_instance_) {
     if (debug_utils_messenger_ != VK_NULL_HANDLE) {
       functions_.vkDestroyDebugUtilsMessengerEXT(
           instance_, debug_utils_messenger_, nullptr);

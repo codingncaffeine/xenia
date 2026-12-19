@@ -40,7 +40,7 @@ struct VulkanFeatures {
 std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     const VulkanInstance* const vulkan_instance,
     const VkPhysicalDevice physical_device, const bool with_gpu_emulation,
-    const bool with_swapchain) {
+    const bool with_swapchain, const CreateDeviceFunction* create_device) {
   assert_not_null(vulkan_instance);
   assert_not_null(physical_device);
 
@@ -797,8 +797,17 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 
   // Create the device.
 
-  const VkResult device_create_result = ifn.vkCreateDevice(
-      physical_device, &device_create_info, nullptr, &device->device_);
+  VkResult device_create_result;
+  if (create_device) {
+    device->device_ = (*create_device)(physical_device, device_create_info);
+    device->owns_device_ = false;
+    device_create_result = device->device_ != VK_NULL_HANDLE
+                               ? VK_SUCCESS
+                               : VK_ERROR_INITIALIZATION_FAILED;
+  } else {
+    device_create_result = ifn.vkCreateDevice(
+        physical_device, &device_create_info, nullptr, &device->device_);
+  }
   if (device_create_result != VK_SUCCESS) {
     XELOGE(
         "Failed to create a Vulkan logical device from the physical device "
@@ -923,7 +932,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 }
 
 VulkanDevice::~VulkanDevice() {
-  if (device_) {
+  if (device_ && owns_device_) {
     vulkan_instance_->functions().vkDestroyDevice(device_, nullptr);
   }
 }

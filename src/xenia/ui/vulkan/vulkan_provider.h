@@ -26,6 +26,15 @@ class VulkanProvider : public GraphicsProvider {
   static std::unique_ptr<VulkanProvider> Create(bool with_gpu_emulation,
                                                 bool with_presentation);
 
+  // A provider on an instance made elsewhere (VulkanInstance::
+  // CreateFromExternal): chooses the physical device as Create does and makes
+  // the logical device with `create_device` if given. `with_swapchain` false
+  // gives presentation (a presenter) without presenting to a surface.
+  static std::unique_ptr<VulkanProvider> CreateOnInstance(
+      std::unique_ptr<VulkanInstance> vulkan_instance, bool with_gpu_emulation,
+      bool with_presentation, bool with_swapchain,
+      const VulkanDevice::CreateDeviceFunction* create_device);
+
   VulkanInstance* vulkan_instance() const { return vulkan_instance_.get(); }
 
   VulkanDevice* vulkan_device() const { return vulkan_device_.get(); }

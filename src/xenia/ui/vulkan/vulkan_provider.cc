@@ -9,6 +9,7 @@
 
 #include "xenia/ui/vulkan/vulkan_provider.h"
 
+#include <utility>
 #include <vector>
 
 #include "xenia/base/cvar.h"
@@ -34,13 +35,23 @@ namespace vulkan {
 
 std::unique_ptr<VulkanProvider> VulkanProvider::Create(
     const bool with_gpu_emulation, const bool with_presentation) {
-  std::unique_ptr<VulkanProvider> provider(new VulkanProvider());
-
-  provider->vulkan_instance_ =
+  std::unique_ptr<VulkanInstance> vulkan_instance =
       VulkanInstance::Create(with_presentation, cvars::vulkan_validation);
-  if (!provider->vulkan_instance_) {
+  if (!vulkan_instance) {
     return nullptr;
   }
+  return CreateOnInstance(std::move(vulkan_instance), with_gpu_emulation,
+                          with_presentation, with_presentation, nullptr);
+}
+
+std::unique_ptr<VulkanProvider> VulkanProvider::CreateOnInstance(
+    std::unique_ptr<VulkanInstance> vulkan_instance,
+    const bool with_gpu_emulation, const bool with_presentation,
+    const bool with_swapchain,
+    const VulkanDevice::CreateDeviceFunction* const create_device) {
+  std::unique_ptr<VulkanProvider> provider(new VulkanProvider());
+
+  provider->vulkan_instance_ = std::move(vulkan_instance);
 
   std::vector<VkPhysicalDevice> physical_devices;
   provider->vulkan_instance_->EnumeratePhysicalDevices(physical_devices);
@@ -72,14 +83,14 @@ std::unique_ptr<VulkanProvider> VulkanProvider::Create(
     provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
         provider->vulkan_instance_.get(),
         physical_devices[preferred_physical_device_index], with_gpu_emulation,
-        with_presentation);
+        with_swapchain, create_device);
   }
 
   if (!provider->vulkan_device_) {
     for (const VkPhysicalDevice physical_device : physical_devices) {
       provider->vulkan_device_ = VulkanDevice::CreateIfSupported(
           provider->vulkan_instance_.get(), physical_device, with_gpu_emulation,
-          with_presentation);
+          with_swapchain, create_device);
       if (provider->vulkan_device_) {
         break;
       }

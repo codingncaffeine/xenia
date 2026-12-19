@@ -11,8 +11,10 @@
 #define XENIA_UI_VULKAN_VULKAN_DEVICE_H_
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "xenia/ui/vulkan/vulkan_instance.h"
@@ -23,9 +25,17 @@ namespace vulkan {
 
 class VulkanDevice {
  public:
+  // Makes the logical device in place of vkCreateDevice, for a host that adds
+  // its own extensions to it (a libretro frontend's create_device2 wrapper).
+  // Returns VK_NULL_HANDLE on failure. A device made this way is the host's:
+  // it is not destroyed with the VulkanDevice.
+  using CreateDeviceFunction = std::function<VkDevice(
+      VkPhysicalDevice physical_device, const VkDeviceCreateInfo& create_info)>;
+
   static std::unique_ptr<VulkanDevice> CreateIfSupported(
       const VulkanInstance* vulkan_instance, VkPhysicalDevice physical_device,
-      bool with_gpu_emulation, bool with_swapchain);
+      bool with_gpu_emulation, bool with_swapchain,
+      const CreateDeviceFunction* create_device = nullptr);
 
   VulkanDevice(const VulkanDevice&) = delete;
   VulkanDevice& operator=(const VulkanDevice&) = delete;
@@ -262,22 +272,52 @@ class VulkanDevice {
         device(), &object_name_info);
   }
 
+  // A lock the host Xenia runs in takes around its own use of a queue it
+  // shares with Xenia (a libretro frontend's lock_queue / unlock_queue).
+  struct ExternalQueueLock {
+    void (*lock)(void* handle) = nullptr;
+    void (*unlock)(void* handle) = nullptr;
+    void* handle = nullptr;
+  };
+
   struct Queue {
     // Host access to queues must be externally synchronized in Vulkan.
     std::recursive_mutex mutex;
     VkQueue queue = nullptr;
+    // Taken while Xenia holds the queue, if the queue is shared. Protected by
+    // `mutex`, like the depth of its recursive acquisitions.
+    ExternalQueueLock external_lock;
+    uint32_t acquisition_depth = 0;
 
     explicit Queue(const VkQueue queue) : queue(queue) {}
 
     class Acquisition {
      public:
       explicit Acquisition(Queue& queue)
-          : lock_(queue.mutex), queue_(queue.queue) {}
+          : lock_(queue.mutex), owner_(&queue), queue_(queue.queue) {
+        if (owner_->acquisition_depth++ == 0 && owner_->external_lock.lock) {
+          owner_->external_lock.lock(owner_->external_lock.handle);
+        }
+      }
+      Acquisition(Acquisition&& other) noexcept
+          : lock_(std::move(other.lock_)),
+            owner_(std::exchange(other.owner_, nullptr)),
+            queue_(other.queue_) {}
+      Acquisition(const Acquisition&) = delete;
+      Acquisition& operator=(const Acquisition&) = delete;
+      Acquisition& operator=(Acquisition&&) = delete;
+      ~Acquisition() {
+        if (owner_ && --owner_->acquisition_depth == 0 &&
+            owner_->external_lock.unlock) {
+          owner_->external_lock.unlock(owner_->external_lock.handle);
+        }
+      }
 
       VkQueue queue() const { return queue_; }
 
      private:
       std::unique_lock<std::recursive_mutex> lock_;
+      Queue* owner_;
       VkQueue queue_;
     };
 
@@ -305,6 +345,17 @@ class VulkanDevice {
   Queue::Acquisition AcquireQueue(const uint32_t queue_family_index,
                                   const uint32_t queue_index) const {
     return queue_families()[queue_family_index].queues[queue_index]->Acquire();
+  }
+
+  // Makes Xenia take the host's lock too whenever it uses the queue. Call
+  // before the queue is used by anything.
+  void SetExternalQueueLock(const uint32_t queue_family_index,
+                            const uint32_t queue_index,
+                            const ExternalQueueLock& external_lock) const {
+    Queue& queue =
+        *queue_families_[queue_family_index].queues[queue_index].get();
+    std::lock_guard<std::recursive_mutex> lock(queue.mutex);
+    queue.external_lock = external_lock;
   }
 
   struct MemoryTypes {
@@ -346,6 +397,8 @@ class VulkanDevice {
   Extensions extensions_;
 
   VkDevice device_ = nullptr;
+  // False for a device made by a CreateDeviceFunction.
+  bool owns_device_ = true;
 
   Functions functions_;
 

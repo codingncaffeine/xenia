@@ -30,6 +30,14 @@ class VulkanInstance {
   static std::unique_ptr<VulkanInstance> Create(bool with_surface,
                                                 bool try_enable_validation);
 
+  // Wraps an instance made by the host Xenia runs in (such as a libretro
+  // frontend), created with `api_version` in its VkApplicationInfo. The
+  // instance stays the host's: it is not destroyed with this object, and
+  // only the core functionality of `api_version` is used (no extensions).
+  static std::unique_ptr<VulkanInstance> CreateFromExternal(
+      VkInstance instance, PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+      uint32_t api_version);
+
   VulkanInstance(const VulkanInstance&) = delete;
   VulkanInstance& operator=(const VulkanInstance&) = delete;
   VulkanInstance(VulkanInstance&&) = delete;
@@ -128,6 +136,8 @@ class VulkanInstance {
   Extensions extensions_;
 
   VkInstance instance_ = nullptr;
+  // False for an instance from CreateFromExternal.
+  bool owns_instance_ = true;
 
   static VkBool32 DebugUtilsMessengerCallback(
       VkDebugUtilsMessageSeverityFlagBitsEXT message_severity,

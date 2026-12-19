@@ -1472,6 +1472,18 @@ void Presenter::UpdateUITicksNeededFromUIThread() {
 #endif
 }
 
+uint64_t Presenter::WaitForGuestOutputRefreshCount(
+    const uint64_t refresh_count,
+    const std::chrono::steady_clock::time_point deadline) {
+  std::unique_lock<std::mutex> guest_output_refresh_wait_lock(
+      guest_output_refresh_wait_mutex_);
+  guest_output_refresh_wait_condition_.wait_until(
+      guest_output_refresh_wait_lock, deadline, [this, refresh_count]() {
+        return guest_output_refresh_count_ > refresh_count;
+      });
+  return guest_output_refresh_count_;
+}
+
 bool Presenter::WaitForGuestOutputRefreshFromUIThread() {
   std::unique_lock<std::mutex> guest_output_refresh_wait_lock(
       guest_output_refresh_wait_mutex_);

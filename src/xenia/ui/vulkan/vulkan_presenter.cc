@@ -229,6 +229,30 @@ Surface::TypeFlags VulkanPresenter::GetSupportedSurfaceTypes() const {
       vulkan_device_->vulkan_instance()->extensions());
 }
 
+bool VulkanPresenter::AcquireGuestOutputForHost(
+    GuestOutputForHost& guest_output_out) {
+  guest_output_out = GuestOutputForHost();
+  uint32_t guest_output_mailbox_index;
+  GuestOutputProperties properties;
+  std::unique_lock<std::mutex> guest_output_consumer_lock(
+      ConsumeGuestOutput(guest_output_mailbox_index, &properties, nullptr));
+  if (guest_output_mailbox_index == UINT32_MAX) {
+    return false;
+  }
+  const GuestOutputImageInstance& image_instance =
+      guest_output_images_[guest_output_mailbox_index];
+  if (!image_instance.image || !image_instance.ever_successfully_refreshed) {
+    return false;
+  }
+  guest_output_out.keep_alive = image_instance.image;
+  guest_output_out.image = image_instance.image->image();
+  guest_output_out.extent = image_instance.image->extent();
+  guest_output_out.display_aspect_ratio_x = properties.display_aspect_ratio_x;
+  guest_output_out.display_aspect_ratio_y = properties.display_aspect_ratio_y;
+  guest_output_out.image_version = image_instance.version;
+  return true;
+}
+
 bool VulkanPresenter::CaptureGuestOutput(RawImage& image_out) {
   std::shared_ptr<GuestOutputImage> guest_output_image;
   {

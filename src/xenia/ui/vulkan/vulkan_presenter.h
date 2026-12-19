@@ -144,6 +144,26 @@ class VulkanPresenter final : public Presenter {
 
   bool CaptureGuestOutput(RawImage& image_out) override;
 
+  // The latest guest output, for a host that shows it itself rather than
+  // through a surface. The image is in kGuestOutputInternalLayout, last
+  // accessed in kGuestOutputInternalStageMask with
+  // kGuestOutputInternalAccessMask; commands using it must be submitted to the
+  // graphics and compute queue 0, after this call (the refresh that wrote it
+  // has been submitted), and leave it in the same layout. `keep_alive` keeps
+  // the image from being destroyed until it is released, which must happen
+  // only after those commands have completed on the GPU.
+  struct GuestOutputForHost {
+    std::shared_ptr<const void> keep_alive;
+    VkImage image = VK_NULL_HANDLE;
+    VkExtent2D extent = {};
+    uint32_t display_aspect_ratio_x = 0;
+    uint32_t display_aspect_ratio_y = 0;
+    // Changes whenever the image is made again.
+    uint64_t image_version = UINT64_MAX;
+  };
+  // False if there is no active guest output.
+  bool AcquireGuestOutputForHost(GuestOutputForHost& guest_output_out);
+
   void AwaitUISubmissionCompletionFromUIThread(uint64_t submission_index) {
     ui_completion_timeline_.AwaitSubmissionAndUpdateCompleted(submission_index);
   }
