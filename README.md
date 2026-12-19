@@ -29,9 +29,10 @@ Progress follows the plan below, one phase at a time.
 | 5 | Saves, a console profile and Xenia's main settings in Emutastic's options |
 | 6 | The Xbox 360 system in Emutastic for Linux: library, names and icons |
 | 7 | The add-on manager: install, list and remove DLC and title updates |
-| 8 | Achievement pop-ups, screenshots, clear error messages, per-game settings |
-| 9 | Emutastic for Windows |
-| 10 | First release |
+| 8 | Full speed: games run as fast as in Xenia Canary |
+| 9 | Achievement pop-ups, screenshots, clear error messages, per-game settings |
+| 10 | Emutastic for Windows |
+| 11 | First release |
 
 Linux comes first, then Windows. There is no macOS version, because Xenia
 has none.
