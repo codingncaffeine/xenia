@@ -233,6 +233,12 @@ void XmaDecoder::Shutdown() {
     worker_thread_.reset();
   }
 
+  // The worker has stopped, so nothing uses the contexts anymore.
+  for (XmaContext*& context : contexts_) {
+    delete context;
+    context = nullptr;
+  }
+
   if (context_data_first_ptr_) {
     memory()->SystemHeapFree(context_data_first_ptr_);
   }

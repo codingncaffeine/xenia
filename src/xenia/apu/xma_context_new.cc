@@ -42,6 +42,10 @@ XmaContextNew::~XmaContextNew() {
   if (av_frame_) {
     av_frame_free(&av_frame_);
   }
+  if (av_packet_) {
+    // Also releases the buffer Setup attached to the packet.
+    av_packet_free(&av_packet_);
+  }
 }
 
 int XmaContextNew::Setup(uint32_t id, Memory* memory, uint32_t guest_ptr) {

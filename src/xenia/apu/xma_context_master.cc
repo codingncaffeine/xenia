@@ -47,6 +47,10 @@ XmaContextMaster::~XmaContextMaster() {
   if (av_frame_) {
     av_frame_free(&av_frame_);
   }
+  if (av_packet_) {
+    // Also releases the buffer Setup attached to the packet.
+    av_packet_free(&av_packet_);
+  }
   // if (current_frame_) {
   //   delete[] current_frame_;
   //  }
