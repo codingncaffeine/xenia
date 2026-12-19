@@ -1,0 +1,10 @@
+/* Only the libretro entry points and the add-on API (xfe_*) leave the core:
+   everything linked in, the C++ runtime included, stays private, so the core
+   never interposes on a frontend's own libraries. */
+{
+  global:
+    retro_*;
+    xfe_*;
+  local:
+    *;
+};

@@ -37,6 +37,13 @@ message(STATUS "Target architecture: XE_TARGET_AARCH64=${XE_TARGET_AARCH64} XE_T
 option(XENIA_BUILD_TESTS "Build test suites" OFF)
 option(XENIA_BUILD_MISC "Build misc subprojects (trace viewers, shader compiler, vfs-dump, demos)" OFF)
 option(XENIA_ENABLE_GPU_TRACE "Enable GPU trace capture in Release" OFF)
+option(XENIA_BUILD_LIBRETRO "Build the Xenia for Emutastic libretro core" ON)
+
+# The libretro core is a shared library that links the static modules, so
+# every module is built position-independent.
+if(XENIA_BUILD_LIBRETRO)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 if(XENIA_ENABLE_GPU_TRACE)
   add_compile_definitions(XE_OPTION_GPU_TRACE=1)
@@ -351,6 +358,9 @@ add_subdirectory(third_party)
 # Xenia source modules (xe_target_defaults applies -Werror)
 set(CMAKE_FOLDER "src")
 add_subdirectory(src/xenia)
+if(XENIA_BUILD_LIBRETRO)
+  add_subdirectory(src/xenia/libretro)
+endif()
 
 set(CMAKE_FOLDER "")
 

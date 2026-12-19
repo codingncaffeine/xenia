@@ -76,6 +76,7 @@ jobs:
       - name: Build Xenia
         run: >-
           python xenia-build.py build --config=Release --target=xenia-app
+          --target=xenia-libretro --target=xfe-retro-host
           --cmake-define CMAKE_C_COMPILER_LAUNCHER=sccache
           --cmake-define CMAKE_CXX_COMPILER_LAUNCHER=sccache
 
@@ -93,6 +94,32 @@ jobs:
             exit 1
           }
           echo "path=$path" >> $env:GITHUB_OUTPUT
+
+      - name: Test the libretro core
+        run: |-
+          $bin = "build\bin\Windows\Release"
+          New-Item -ItemType Directory -Force -Path core-test | Out-Null
+          Set-Content -Path core-test\stub.iso -Value "x"
+          & "$bin\xfe-retro-host.exe" "$bin\xenia_emutastic_libretro.dll" core-test core-test\stub.iso --frames 60 --rounds 2 --reload-lib
+          if ($LASTEXITCODE -ne 0) {
+            echo "::error:: The test frontend failed on the core."
+            exit 1
+          }
+
+      - name: Package the libretro core
+        id: package_core
+        run: |-
+          $path = "xenia_emutastic_libretro_windows.zip"
+          7z a -tzip $path .\build\bin\Windows\Release\xenia_emutastic_libretro.dll LICENSE -bb3
+          echo "path=$path" >> $env:GITHUB_OUTPUT
+
+      - name: Upload the libretro core
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package_core.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+          archive: false
 
       - name: Upload Xenia Canary artifact
         if: ${{ steps.prepare_artifacts.outcome == 'success' }}

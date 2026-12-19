@@ -128,6 +128,38 @@ jobs:
           path: ~/thinlto-cache
           key: ${{ runner.os }}-thinlto-${{ inputs.llvm_version }}-${{ github.run_id }}
 
+      - name: Test the libretro core
+        run: |-
+          bin=build/bin/Linux/Release
+          core=$bin/xenia_emutastic_libretro.so
+          if objdump -p $core | grep -q 'NEEDED.*libstdc++'; then
+            echo "::error::The core links libstdc++ dynamically."
+            exit 1
+          fi
+          # Only the libretro and add-on entry points may be exported.
+          extra=$(nm -D --defined-only $core | awk '{print $3}' | grep -v -E '^(retro_|xfe_)' || true)
+          if [ -n "$extra" ]; then
+            echo "::error::The core exports more than its entry points: $extra"
+            exit 1
+          fi
+          mkdir -p core-test && echo x > core-test/stub.iso
+          $bin/xfe-retro-host $core core-test core-test/stub.iso --frames 60 --rounds 2 --reload-lib --check-teardown
+
+      - name: Package the libretro core
+        id: package_core
+        run: |-
+          path=xenia_emutastic_libretro_linux.zip
+          zip -j $path build/bin/Linux/Release/xenia_emutastic_libretro.so LICENSE
+          echo "path=$path" >> $GITHUB_OUTPUT
+
+      - name: Upload the libretro core
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package_core.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+          archive: false
+
       - name: Prepare AppImage
         id: prepare_artifacts
         run: |-

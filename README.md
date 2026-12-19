@@ -1,75 +1,94 @@
-<p align="center">
-    <a href="https://github.com/xenia-canary/xenia-canary/tree/canary_experimental/assets/icon">
-        <img height="256px" src="https://raw.githubusercontent.com/xenia-canary/xenia/master/assets/icon/256.png" />
-    </a>
-</p>
+# Xenia for Emutastic
 
-<h1 align="center">Xenia Canary - Xbox 360 Emulator</h1>
+An Xbox 360 core for Emutastic
+([Linux](https://github.com/codingncaffeine/Emutastic-For-Linux),
+[Windows](https://github.com/codingncaffeine/Emutastic)), built on
+[Xenia Canary](https://github.com/xenia-canary/xenia-canary).
 
-Xenia Canary is an experimental fork of the Xenia emulator. For more information, see the
-[Xenia Canary wiki](https://github.com/xenia-canary/xenia-canary/wiki).
-
-Come chat with us about **emulator-related topics** on [Discord](https://discord.gg/Q9mxZf9).
-For developer chat join `#dev` but stay on topic. Lurking is not only fine, but encouraged!
-Please check the [FAQ](https://github.com/xenia-canary/xenia-canary/wiki/FAQ) page before asking questions.
-We've got jobs/lives/etc, so don't expect instant answers.
-
-Discussing illegal activities will get you banned.
+Xenia for Emutastic runs Xbox 360 games inside Emutastic as a libretro core.
+Emutastic owns the window, the controllers, the sound and the menus; Xenia's
+own window, menus and dialogs are left out. On top of what standalone Xenia
+does, Emutastic shows every game in its library by its real name and icon,
+and installs add-on content (DLC and title updates) for each game without any
+manual folder work.
 
 ## Status
 
-Buildbot | Status | Releases
--------- | ------ | --------
-Canary (🪟, 🐧) | [![CI](https://github.com/xenia-canary/xenia-canary/actions/workflows/Orchestrator.yml/badge.svg?branch=canary_experimental)](https://github.com/xenia-canary/xenia-canary/actions/workflows/Orchestrator.yml/badge.svg?branch=canary_experimental) [![Codacy Badge](https://app.codacy.com/project/badge/Grade/cd506034fd8148309a45034925648499)](https://app.codacy.com/gh/xenia-canary/xenia-canary/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade) | [Latest](https://github.com/xenia-canary/xenia-canary/releases/latest) ◦ [All](https://github.com/xenia-canary/xenia-canary/releases) ◦ [Old](https://github.com/xenia-canary/xenia-canary-releases/releases)
+Early work. The core builds and loads in a frontend but does not run games
+yet. Progress follows the plan below, one phase at a time.
 
-### Experimental Netplay
+| Phase | What it brings |
+| ----- | -------------- |
+| 0 | The core builds on Linux and Windows and loads in a frontend |
+| 1 | A game runs inside the core, and several games run one after another in one session |
+| 2 | Picture, drawn by Vulkan into Emutastic's window |
+| 3 | Sound through Emutastic |
+| 4 | Four controllers with analog triggers and rumble |
+| 5 | Saves, a console profile and Xenia's main settings in Emutastic's options |
+| 6 | The Xbox 360 system in Emutastic for Linux: library, names and icons |
+| 7 | The add-on manager: install, list and remove DLC and title updates |
+| 8 | Achievement pop-ups, screenshots, clear error messages, per-game settings |
+| 9 | Emutastic for Windows |
+| 10 | First release |
 
-Buildbot | Status | Releases
--------- | ------ | --------
-Windows | [![Codacy Badge](https://app.codacy.com/project/badge/Grade/d814c4b6aa444dcc9c1631e0224b2739)](https://app.codacy.com/gh/AdrianCassar/xenia-canary/dashboard?utm_source=gh&utm_medium=referral&utm_content=&utm_campaign=Badge_grade) | [Latest](https://github.com/AdrianCassar/xenia-canary/releases/latest)
+Linux comes first, then Windows. There is no macOS version, because Xenia
+has none.
 
-## Quickstart
+## What it can't do
 
-See the [Quickstart](https://github.com/xenia-canary/xenia-canary/wiki/Quickstart) page.
+Xenia has no save states, so save slots, rewind and run-ahead are turned off
+for Xbox 360 games in Emutastic. Use the games' own saves.
 
-## FAQ
-
-See the [frequently asked questions](https://github.com/xenia-canary/xenia-canary/wiki/FAQ) page.
-
-## Game Compatibility
-
-See the [Game compatibility list](https://github.com/xenia-canary/game-compatibility/issues)
-for currently tracked games, and feel free to contribute your own updates,
-screenshots, and information there following the [existing conventions](https://github.com/xenia-canary/game-compatibility/blob/canary/README.md).
+A game that doesn't work in Xenia Canary won't work here either: the core runs
+the same emulator. The
+[Xenia Canary compatibility list](https://github.com/xenia-canary/game-compatibility/issues)
+applies.
 
 ## Building
 
-See [building.md](docs/building.md) for setup and information about the
-`xb` script. When writing code, check the [style guide](docs/style_guide.md)
-and be sure to run clang-format!
+Set up the toolchain as Xenia Canary's [building guide](docs/building.md)
+describes, then build the core and its test frontend:
 
-## Contributors Wanted!
+```sh
+./xenia-build.py setup
+./xenia-build.py build --config=Release --target=xenia-libretro --target=xfe-retro-host
+```
 
-Have some spare time, know advanced C++, and want to write an emulator?
-Contribute! There's a ton of work that needs to be done, a lot of which
-is wide open greenfield fun.
+The core ends up in `build/bin/Linux/Release/xenia_emutastic_libretro.so`
+(`build\bin\Windows\Release\xenia_emutastic_libretro.dll` on Windows).
 
-**For general rules and guidelines please see [CONTRIBUTING.md](.github/CONTRIBUTING.md).**
+`xfe-retro-host` is a small frontend without a window, used for testing: it
+loads the core, runs games for a set number of frames and saves pictures of
+them. Run it without arguments to see its options.
 
-Fixes and optimizations are always welcome (please!), but in addition to
-that there are some major work areas still untouched:
+## How it relates to Xenia Canary
 
-* Help work through [missing functionality/bugs in games](https://github.com/xenia-canary/xenia-canary/labels/compat)
-* Reduce the size of Xenia's [huge log files](https://github.com/xenia-canary/xenia-canary/issues/1526)
-* Skilled with Linux? A strong contributor is needed to [help with porting](https://github.com/xenia-canary/xenia-canary/labels/platform-linux)
+This repository is a fork of Xenia Canary. The `canary_experimental` branch is
+an unchanged copy of Canary; the work on the core lives on the `emutastic`
+branch, which takes in Canary's changes regularly. The core's own code is in
+`src/xenia/libretro/`. Every change made to one of Canary's files is listed in
+[docs/emutastic-patches.md](docs/emutastic-patches.md).
 
-See more projects [good for contributors](https://github.com/xenia-canary/xenia-canary/labels/good%20first%20issue). It's a good idea to ask on Discord and check the issues page before beginning work on
-something.
+Please don't report problems with this core to the Xenia or Xenia Canary
+teams; open an issue here instead.
+
+## Credits
+
+Xenia was created by Ben Vanik and the Xenia team. Xenia Canary is maintained
+by the Xenia Canary team. This core would not exist without their years of
+work. Canary's original README is kept in
+[docs/upstream-README.md](docs/upstream-README.md).
+
+The libretro adapter and the test frontend started from the ones in
+Midway Verdant, an Xbox emulator by the same author as this core.
+
+## License
+
+BSD 3-Clause, the same as Xenia. See [LICENSE](LICENSE). The libretro API
+headers in `third_party/libretro/` are under the MIT license stated in each
+file.
 
 ## Disclaimer
 
-The goal of this project is to experiment, research, and educate on the topic
-of emulation of modern devices and operating systems. **It is not for enabling
-illegal activity**. All information is obtained via reverse engineering of
-legally purchased devices and games and information made public on the internet
-(you'd be surprised what's indexed on Google...).
+Xenia for Emutastic is for running games you own. It does not include any
+games, system software or keys, and none are provided.

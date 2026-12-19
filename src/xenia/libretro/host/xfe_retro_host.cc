@@ -1,0 +1,597 @@
+/**
+ ******************************************************************************
+ * Xenia for Emutastic : Xbox 360 libretro core built on Xenia Canary         *
+ ******************************************************************************
+ * Copyright 2026 The Xenia for Emutastic authors. All rights reserved.       *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ */
+
+// xfe-retro-host: a headless libretro frontend that drives the core the way
+// Emutastic does, for tests. Ported from Midway Verdant's mv-retro-host.
+//
+//   xfe-retro-host CORE SYSTEM_DIR [GAME ...] [options]
+//
+// Each round loads every GAME in turn, runs it for --frames frames and
+// unloads it; with no GAME the core is only initialized and asked for its
+// info. After each unload the host prints the process's thread count and
+// memory, so teardown leaks show up between rounds.
+//
+// Options:
+//   --frames N             frames per game (default 600)
+//   --rounds N             rounds over the game list (default 1)
+//   --reload-lib           unload and reload the core library between games
+//   --check-teardown       exit 1 if a round ends with more threads than the
+//                          process had before the first game
+//   --png-every K DIR      save every K-th frame as
+//                          DIR/<game>-r<round>-NNNNNN.png
+//   --press BUTTON@A-B     hold BUTTON on pad 1 from frame A to frame B
+//   --option KEY=VALUE     a core option's value
+//   --option@F KEY=VALUE   change an option before frame F
+//   --reset@F              retro_reset before frame F
+//   --wav FILE             the last game's audio as a 48 kHz stereo WAV
+//   --realtime             no faster than the core's frame rate
+// Buttons: a b x y l r l2 r2 l3 r3 start select up down left right.
+
+#include <algorithm>
+#include <chrono>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+#include "libretro/libretro.h"
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb/stb_image_write.h"
+
+namespace {
+
+// ---- Library loading -------------------------------------------------------
+
+#if defined(_WIN32)
+using Library = HMODULE;
+Library OpenLibrary(const char* path) { return LoadLibraryA(path); }
+void* LibrarySymbol(Library lib, const char* name) {
+  return reinterpret_cast<void*>(GetProcAddress(lib, name));
+}
+void CloseLibrary(Library lib) { FreeLibrary(lib); }
+std::string LibraryError() {
+  return "LoadLibrary error " + std::to_string(GetLastError());
+}
+#else
+using Library = void*;
+Library OpenLibrary(const char* path) {
+  return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+}
+void* LibrarySymbol(Library lib, const char* name) { return dlsym(lib, name); }
+void CloseLibrary(Library lib) { dlclose(lib); }
+std::string LibraryError() {
+  const char* error = dlerror();
+  return error ? error : "unknown error";
+}
+#endif
+
+struct Core {
+  Library lib = nullptr;
+  void (*set_environment)(retro_environment_t) = nullptr;
+  void (*set_video_refresh)(retro_video_refresh_t) = nullptr;
+  void (*set_audio_sample)(retro_audio_sample_t) = nullptr;
+  void (*set_audio_sample_batch)(retro_audio_sample_batch_t) = nullptr;
+  void (*set_input_poll)(retro_input_poll_t) = nullptr;
+  void (*set_input_state)(retro_input_state_t) = nullptr;
+  void (*init)() = nullptr;
+  void (*deinit)() = nullptr;
+  void (*get_system_info)(retro_system_info*) = nullptr;
+  void (*get_system_av_info)(retro_system_av_info*) = nullptr;
+  bool (*load_game)(const retro_game_info*) = nullptr;
+  void (*unload_game)() = nullptr;
+  void (*run)() = nullptr;
+  void (*reset)() = nullptr;
+};
+
+template <typename T>
+bool Resolve(Library lib, const char* name, T& out) {
+  out = reinterpret_cast<T>(LibrarySymbol(lib, name));
+  if (!out) {
+    std::fprintf(stderr, "xfe-retro-host: the core has no %s\n", name);
+  }
+  return out != nullptr;
+}
+
+// ---- Frontend state --------------------------------------------------------
+
+std::string system_dir;
+std::string save_dir;
+std::vector<uint8_t> last_frame;
+unsigned last_w = 0, last_h = 0;
+size_t last_pitch = 0;
+unsigned pixel_format = RETRO_PIXEL_FORMAT_0RGB1555;
+uint64_t video_calls = 0, dupe_frames = 0;
+uint64_t audio_frames = 0, audio_nonzero = 0;
+std::vector<int16_t> wav_samples;
+bool keep_wav = false;
+
+struct Press {
+  unsigned id;
+  unsigned from, to;
+};
+std::vector<Press> presses;
+std::vector<std::pair<std::string, std::string>> options;
+bool options_changed = false;
+unsigned current_frame = 0;
+
+void CoreLog(retro_log_level level, const char* format, ...) {
+  static const char* kLevels[] = {"debug", "info", "warn", "error"};
+  std::fprintf(stderr,
+               "core %s: ", level <= RETRO_LOG_ERROR ? kLevels[level] : "?");
+  va_list args;
+  va_start(args, format);
+  std::vfprintf(stderr, format, args);
+  va_end(args);
+}
+
+bool Environment(unsigned cmd, void* data) {
+  switch (cmd) {
+    case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+      *static_cast<const char**>(data) = system_dir.c_str();
+      return true;
+    case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+      *static_cast<const char**>(data) = save_dir.c_str();
+      return true;
+    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+      pixel_format = *static_cast<const unsigned*>(data);
+      return pixel_format == RETRO_PIXEL_FORMAT_XRGB8888;
+    case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+      static_cast<retro_log_callback*>(data)->log = CoreLog;
+      return true;
+    case RETRO_ENVIRONMENT_SET_MESSAGE:
+      std::fprintf(stderr, "core message: %s\n",
+                   static_cast<const retro_message*>(data)->msg);
+      return true;
+    case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
+      std::fprintf(stderr, "core message: %s\n",
+                   static_cast<const retro_message_ext*>(data)->msg);
+      return true;
+    case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
+    case RETRO_ENVIRONMENT_SET_VARIABLES:
+    case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
+    case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+      return true;
+    case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+      *static_cast<bool*>(data) = options_changed;
+      options_changed = false;
+      return true;
+    case RETRO_ENVIRONMENT_GET_VARIABLE: {
+      auto* variable = static_cast<retro_variable*>(data);
+      for (const auto& [key, value] : options) {
+        if (key == variable->key) {
+          variable->value = value.c_str();
+          return true;
+        }
+      }
+      variable->value = nullptr;
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+void Video(const void* data, unsigned width, unsigned height, size_t pitch) {
+  ++video_calls;
+  if (!data || data == RETRO_HW_FRAME_BUFFER_VALID) {
+    ++dupe_frames;
+    return;
+  }
+  last_w = width;
+  last_h = height;
+  last_pitch = pitch;
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  last_frame.assign(bytes, bytes + pitch * height);
+}
+
+size_t AudioBatch(const int16_t* data, size_t frames) {
+  audio_frames += frames;
+  for (size_t i = 0; i < frames * 2; ++i) {
+    audio_nonzero += data[i] != 0;
+  }
+  if (keep_wav) {
+    wav_samples.insert(wav_samples.end(), data, data + frames * 2);
+  }
+  return frames;
+}
+
+void AudioSample(int16_t left, int16_t right) {
+  const int16_t pair[2] = {left, right};
+  AudioBatch(pair, 1);
+}
+
+void InputPoll() {}
+
+int16_t InputState(unsigned port, unsigned device, unsigned, unsigned id) {
+  if (port != 0 || device != RETRO_DEVICE_JOYPAD) {
+    return 0;
+  }
+  for (const Press& press : presses) {
+    if (press.id == id && current_frame >= press.from &&
+        current_frame <= press.to) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+unsigned ButtonId(const std::string& name) {
+  static const std::pair<const char*, unsigned> kNames[] = {
+      {"a", RETRO_DEVICE_ID_JOYPAD_A},
+      {"b", RETRO_DEVICE_ID_JOYPAD_B},
+      {"x", RETRO_DEVICE_ID_JOYPAD_X},
+      {"y", RETRO_DEVICE_ID_JOYPAD_Y},
+      {"l", RETRO_DEVICE_ID_JOYPAD_L},
+      {"r", RETRO_DEVICE_ID_JOYPAD_R},
+      {"l2", RETRO_DEVICE_ID_JOYPAD_L2},
+      {"r2", RETRO_DEVICE_ID_JOYPAD_R2},
+      {"l3", RETRO_DEVICE_ID_JOYPAD_L3},
+      {"r3", RETRO_DEVICE_ID_JOYPAD_R3},
+      {"start", RETRO_DEVICE_ID_JOYPAD_START},
+      {"select", RETRO_DEVICE_ID_JOYPAD_SELECT},
+      {"up", RETRO_DEVICE_ID_JOYPAD_UP},
+      {"down", RETRO_DEVICE_ID_JOYPAD_DOWN},
+      {"left", RETRO_DEVICE_ID_JOYPAD_LEFT},
+      {"right", RETRO_DEVICE_ID_JOYPAD_RIGHT}};
+  for (const auto& [n, id] : kNames) {
+    if (name == n) {
+      return id;
+    }
+  }
+  return ~0u;
+}
+
+bool SavePng(const std::filesystem::path& path) {
+  if (last_frame.empty() || pixel_format != RETRO_PIXEL_FORMAT_XRGB8888) {
+    return false;
+  }
+  std::vector<uint8_t> rgb(size_t(last_w) * last_h * 3);
+  for (unsigned y = 0; y < last_h; ++y) {
+    for (unsigned x = 0; x < last_w; ++x) {
+      const uint8_t* s = &last_frame[y * last_pitch + x * 4];
+      uint8_t* d = &rgb[(size_t(y) * last_w + x) * 3];
+      d[0] = s[2];
+      d[1] = s[1];
+      d[2] = s[0];
+    }
+  }
+  return stbi_write_png(path.string().c_str(), int(last_w), int(last_h), 3,
+                        rgb.data(), int(last_w * 3)) != 0;
+}
+
+void WriteWav(const std::string& path) {
+  std::ofstream out(path, std::ios::binary);
+  auto le32 = [&](uint32_t v) {
+    for (int i = 0; i < 4; ++i) {
+      out.put(char(v >> (8 * i)));
+    }
+  };
+  auto le16 = [&](uint16_t v) {
+    out.put(char(v));
+    out.put(char(v >> 8));
+  };
+  const uint32_t bytes = uint32_t(wav_samples.size() * 2);
+  out.write("RIFF", 4);
+  le32(36 + bytes);
+  out.write("WAVEfmt ", 8);
+  le32(16);
+  le16(1);
+  le16(2);
+  le32(48000);
+  le32(48000 * 4);
+  le16(4);
+  le16(16);
+  out.write("data", 4);
+  le32(bytes);
+  out.write(reinterpret_cast<const char*>(wav_samples.data()), bytes);
+}
+
+// ---- Process report (teardown checks) --------------------------------------
+
+struct ProcessReport {
+  long threads = -1;
+  long maps = -1;
+  long vm_size_kb = -1;
+  long vm_rss_kb = -1;
+};
+
+ProcessReport ReadProcess() {
+  ProcessReport report;
+#if defined(__linux__)
+  std::error_code ec;
+  report.threads = 0;
+  for (auto it = std::filesystem::directory_iterator("/proc/self/task", ec);
+       !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+    ++report.threads;
+  }
+  std::ifstream maps("/proc/self/maps");
+  report.maps = 0;
+  for (std::string line; std::getline(maps, line);) {
+    ++report.maps;
+  }
+  std::ifstream status("/proc/self/status");
+  for (std::string line; std::getline(status, line);) {
+    if (line.rfind("VmSize:", 0) == 0) {
+      report.vm_size_kb = std::atol(line.c_str() + 7);
+    } else if (line.rfind("VmRSS:", 0) == 0) {
+      report.vm_rss_kb = std::atol(line.c_str() + 6);
+    }
+  }
+#endif
+  return report;
+}
+
+void PrintReport(const char* what, const ProcessReport& r) {
+  std::printf("%s: threads %ld, mappings %ld, VmSize %ld MB, VmRSS %ld MB\n",
+              what, r.threads, r.maps,
+              r.vm_size_kb < 0 ? -1 : r.vm_size_kb / 1024,
+              r.vm_rss_kb < 0 ? -1 : r.vm_rss_kb / 1024);
+}
+
+// ---- Core lifetime ---------------------------------------------------------
+
+bool OpenCore(const std::string& path, Core& core) {
+  core = Core{};
+  core.lib = OpenLibrary(path.c_str());
+  if (!core.lib) {
+    std::fprintf(stderr, "xfe-retro-host: %s\n", LibraryError().c_str());
+    return false;
+  }
+  bool ok = true;
+  ok &= Resolve(core.lib, "retro_set_environment", core.set_environment);
+  ok &= Resolve(core.lib, "retro_set_video_refresh", core.set_video_refresh);
+  ok &= Resolve(core.lib, "retro_set_audio_sample", core.set_audio_sample);
+  ok &= Resolve(core.lib, "retro_set_audio_sample_batch",
+                core.set_audio_sample_batch);
+  ok &= Resolve(core.lib, "retro_set_input_poll", core.set_input_poll);
+  ok &= Resolve(core.lib, "retro_set_input_state", core.set_input_state);
+  ok &= Resolve(core.lib, "retro_init", core.init);
+  ok &= Resolve(core.lib, "retro_deinit", core.deinit);
+  ok &= Resolve(core.lib, "retro_get_system_info", core.get_system_info);
+  ok &= Resolve(core.lib, "retro_get_system_av_info", core.get_system_av_info);
+  ok &= Resolve(core.lib, "retro_load_game", core.load_game);
+  ok &= Resolve(core.lib, "retro_unload_game", core.unload_game);
+  ok &= Resolve(core.lib, "retro_run", core.run);
+  ok &= Resolve(core.lib, "retro_reset", core.reset);
+  if (!ok) {
+    return false;
+  }
+  core.set_environment(Environment);
+  core.set_video_refresh(Video);
+  core.set_audio_sample(AudioSample);
+  core.set_audio_sample_batch(AudioBatch);
+  core.set_input_poll(InputPoll);
+  core.set_input_state(InputState);
+  core.init();
+  retro_system_info info{};
+  core.get_system_info(&info);
+  std::printf("core: %s %s, extensions %s\n", info.library_name,
+              info.library_version, info.valid_extensions);
+  return true;
+}
+
+void CloseCore(Core& core) {
+  if (core.lib) {
+    core.deinit();
+    CloseLibrary(core.lib);
+  }
+  core = Core{};
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 3) {
+    std::fprintf(stderr,
+                 "usage: xfe-retro-host CORE SYSTEM_DIR [GAME ...] [--frames "
+                 "N] [--rounds N] [--reload-lib] [--check-teardown] "
+                 "[--png-every K DIR] [--press BUTTON@A-B] [--option K=V] "
+                 "[--option@F K=V] [--reset@F] [--wav FILE] [--realtime]\n");
+    return 2;
+  }
+  const std::string core_path = argv[1];
+  system_dir = argv[2];
+  save_dir = system_dir;
+  std::vector<std::string> games;
+  unsigned frames = 600, rounds = 1, png_every = 0;
+  bool reload_lib = false, check_teardown = false, realtime = false;
+  std::filesystem::path png_dir;
+  std::string wav_path;
+  std::vector<unsigned> resets;
+  std::vector<std::pair<unsigned, std::string>> option_changes;
+  for (int i = 3; i < argc; ++i) {
+    const std::string a = argv[i];
+    if (a == "--frames" && i + 1 < argc) {
+      frames = unsigned(std::atoi(argv[++i]));
+    } else if (a == "--rounds" && i + 1 < argc) {
+      rounds = unsigned(std::max(1, std::atoi(argv[++i])));
+    } else if (a == "--reload-lib") {
+      reload_lib = true;
+    } else if (a == "--check-teardown") {
+      check_teardown = true;
+    } else if (a == "--realtime") {
+      realtime = true;
+    } else if (a == "--png-every" && i + 2 < argc) {
+      png_every = unsigned(std::atoi(argv[++i]));
+      png_dir = argv[++i];
+    } else if (a == "--press" && i + 1 < argc) {
+      const std::string spec = argv[++i];
+      const auto at = spec.find('@');
+      const auto dash = spec.find('-', at);
+      if (at == std::string::npos || dash == std::string::npos ||
+          ButtonId(spec.substr(0, at)) == ~0u) {
+        std::fprintf(stderr, "xfe-retro-host: bad --press %s\n", spec.c_str());
+        return 2;
+      }
+      presses.push_back({ButtonId(spec.substr(0, at)),
+                         unsigned(std::atoi(spec.c_str() + at + 1)),
+                         unsigned(std::atoi(spec.c_str() + dash + 1))});
+    } else if (a.rfind("--option@", 0) == 0 && i + 1 < argc) {
+      option_changes.emplace_back(unsigned(std::atoi(a.c_str() + 9)),
+                                  argv[++i]);
+    } else if (a == "--option" && i + 1 < argc) {
+      const std::string kv = argv[++i];
+      const auto eq = kv.find('=');
+      if (eq != std::string::npos) {
+        options.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+      }
+    } else if (a.rfind("--reset@", 0) == 0) {
+      resets.push_back(unsigned(std::atoi(a.c_str() + 8)));
+    } else if (a == "--wav" && i + 1 < argc) {
+      wav_path = argv[++i];
+      keep_wav = true;
+    } else if (a.rfind("--", 0) != 0) {
+      games.push_back(a);
+    } else {
+      std::fprintf(stderr, "xfe-retro-host: unknown option %s\n", a.c_str());
+      return 2;
+    }
+  }
+  if (png_every) {
+    std::filesystem::create_directories(png_dir);
+  }
+
+  const ProcessReport baseline = ReadProcess();
+  PrintReport("before the core", baseline);
+
+  Core core;
+  if (!OpenCore(core_path, core)) {
+    return 1;
+  }
+  int status = 0;
+  for (unsigned round = 1; round <= rounds && status == 0; ++round) {
+    for (size_t g = 0; g < games.size() && status == 0; ++g) {
+      const std::string& game = games[g];
+      if (reload_lib && !core.lib && !OpenCore(core_path, core)) {
+        return 1;
+      }
+      retro_game_info info{};
+      info.path = game.c_str();
+      if (!core.load_game(&info)) {
+        std::fprintf(stderr, "xfe-retro-host: retro_load_game failed: %s\n",
+                     game.c_str());
+        status = 1;
+        break;
+      }
+      retro_system_av_info av{};
+      core.get_system_av_info(&av);
+      std::printf("round %u, %s: %ux%u, %.3f fps, %.0f Hz\n", round,
+                  game.c_str(), av.geometry.base_width, av.geometry.base_height,
+                  av.timing.fps, av.timing.sample_rate);
+      video_calls = dupe_frames = audio_frames = audio_nonzero = 0;
+      wav_samples.clear();
+      const std::string stem = std::filesystem::path(game).stem().string();
+      const auto t0 = std::chrono::steady_clock::now();
+      double slowest_ms = 0;
+      for (current_frame = 0; current_frame < frames; ++current_frame) {
+        if (std::find(resets.begin(), resets.end(), current_frame) !=
+            resets.end()) {
+          std::printf("frame %u: retro_reset\n", current_frame);
+          core.reset();
+        }
+        for (const auto& [at, kv] : option_changes) {
+          const auto eq = kv.find('=');
+          if (at != current_frame || eq == std::string::npos) {
+            continue;
+          }
+          const std::string key = kv.substr(0, eq), value = kv.substr(eq + 1);
+          auto it = std::find_if(options.begin(), options.end(),
+                                 [&](const auto& o) { return o.first == key; });
+          if (it != options.end()) {
+            it->second = value;
+          } else {
+            options.emplace_back(key, value);
+          }
+          options_changed = true;
+          std::printf("frame %u: option %s = %s\n", current_frame, key.c_str(),
+                      value.c_str());
+        }
+        const auto c0 = std::chrono::steady_clock::now();
+        core.run();
+        slowest_ms =
+            std::max(slowest_ms, std::chrono::duration<double, std::milli>(
+                                     std::chrono::steady_clock::now() - c0)
+                                     .count());
+        if (png_every && (current_frame + 1) % png_every == 0) {
+          char name[64];
+          std::snprintf(name, sizeof(name), "-r%u-%06u.png", round,
+                        current_frame + 1);
+          SavePng(png_dir / (stem + name));
+        }
+        if (realtime && av.timing.fps > 0) {
+          std::this_thread::sleep_until(
+              t0 + std::chrono::duration_cast<std::chrono::nanoseconds>(
+                       std::chrono::duration<double>((current_frame + 1) /
+                                                     av.timing.fps)));
+        }
+      }
+      const double secs =
+          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+              .count();
+      std::printf(
+          "  %u frames in %.2f s (%.1f fps, slowest %.1f ms); %llu video "
+          "calls (%llu repeated), last %ux%u; %llu audio frames, %llu "
+          "non-zero samples\n",
+          frames, secs, secs > 0 ? frames / secs : 0.0, slowest_ms,
+          (unsigned long long)video_calls, (unsigned long long)dupe_frames,
+          last_w, last_h, (unsigned long long)audio_frames,
+          (unsigned long long)audio_nonzero);
+      core.unload_game();
+      if (reload_lib) {
+        CloseCore(core);
+      }
+      const ProcessReport after = ReadProcess();
+      char what[64];
+      std::snprintf(what, sizeof(what), "  after unload (round %u, game %zu)",
+                    round, g + 1);
+      PrintReport(what, after);
+      // The core may keep its own threads alive while loaded; with the
+      // library closed nothing of it may remain.
+      if (check_teardown && reload_lib && after.threads > baseline.threads) {
+        std::fprintf(stderr,
+                     "xfe-retro-host: %ld threads left over after teardown\n",
+                     after.threads - baseline.threads);
+        status = 1;
+      }
+    }
+  }
+  if (keep_wav) {
+    WriteWav(wav_path);
+  }
+  CloseCore(core);
+  const ProcessReport end = ReadProcess();
+  PrintReport("after the core", end);
+  if (check_teardown && end.threads > baseline.threads) {
+    std::fprintf(stderr,
+                 "xfe-retro-host: %ld threads left over after retro_deinit\n",
+                 end.threads - baseline.threads);
+    status = 1;
+  }
+  return status;
+}
