@@ -421,6 +421,9 @@ class Emulator {
   std::unique_ptr<kernel::util::GameInfoDatabase> game_info_database_;
 
   bool paused_;
+  // The guest threads Pause suspended (by handle): Resume wakes only these,
+  // not threads the title itself created suspended and has yet to start.
+  std::vector<uint32_t> paused_threads_;
   bool restoring_;
   threading::Fence restore_fence_;  // Fired on restore finish.
 };

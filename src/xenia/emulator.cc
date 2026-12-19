@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <ranges>
 
 #include "xenia/emulator.h"
@@ -1255,6 +1256,7 @@ void Emulator::Pause() {
 
     if (thread->is_running()) {
       thread->thread()->Suspend(nullptr);
+      paused_threads_.push_back(thread->handle());
     }
   }
 
@@ -1274,16 +1276,15 @@ void Emulator::Resume() {
   auto threads =
       kernel_state()->object_table()->GetObjectsByType<kernel::XThread>(
           kernel::XObject::Type::Thread);
+  // Only the threads Pause suspended: a thread the title created suspended
+  // (to fill in its data first) must stay so until the title resumes it.
   for (auto thread : threads) {
-    if (!thread->can_debugger_suspend()) {
-      // Don't pause host threads.
-      continue;
-    }
-
-    if (!thread->is_running()) {
+    if (std::find(paused_threads_.begin(), paused_threads_.end(),
+                  thread->handle()) != paused_threads_.end()) {
       thread->thread()->Resume(nullptr);
     }
   }
+  paused_threads_.clear();
 }
 
 bool Emulator::SaveToFile(const std::filesystem::path& path) {
