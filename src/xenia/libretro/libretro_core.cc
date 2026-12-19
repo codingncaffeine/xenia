@@ -53,6 +53,7 @@ DECLARE_bool(log_to_stdout);
 DECLARE_bool(headless);
 DECLARE_int32(draw_resolution_scale_x);
 DECLARE_int32(draw_resolution_scale_y);
+DECLARE_int32(license_mask);
 
 namespace {
 
@@ -76,11 +77,14 @@ retro_log_printf_t log_cb = nullptr;
 const char kOptionScale[] = "xenia_resolution_scale";
 const char kOptionControllers[] = "xenia_controllers";
 const char kOptionGuideChord[] = "xenia_guide_chord";
+const char kOptionArcadeLicense[] = "xenia_arcade_license";
 const retro_variable kVariables[] = {
     {kOptionScale, "Internal resolution (next game); 1x|2x|3x"},
     {kOptionControllers, "Controllers connected; 1|2|3|4"},
     {kOptionGuideChord,
      "Guide button: hold Select + Start for a second; enabled|disabled"},
+    {kOptionArcadeLicense,
+     "Arcade games as the full version (next game); disabled|enabled"},
     {nullptr, nullptr},
 };
 
@@ -271,6 +275,11 @@ bool StartSession(std::unique_ptr<xe::ui::vulkan::VulkanProvider> provider) {
   std::string error;
   cvars::draw_resolution_scale_x = int32_t(resolution_scale);
   cvars::draw_resolution_scale_y = int32_t(resolution_scale);
+  // Arcade games ask for their license as they start: the full version's is
+  // the first license bit (Xenia's license_mask 1), none (the default) means
+  // the trial.
+  const char* license = OptionValue(kOptionArcadeLicense);
+  cvars::license_mask = license && std::strcmp(license, "enabled") == 0 ? 1 : 0;
   xe::libretro::audio::Reset();
   xe::libretro::input::Reset(rumble_cb);
   session = xe::libretro::Session::Start(Paths(), game_path, profile_name,
