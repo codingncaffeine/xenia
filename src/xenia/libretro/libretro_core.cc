@@ -21,6 +21,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -328,6 +330,40 @@ RETRO_API unsigned retro_api_version() { return RETRO_API_VERSION; }
 // 1's profile is renamed to it. 1-15 letters, digits and single spaces,
 // starting with a letter; anything else is refused (false). Empty or null
 // clears it. Frontends call it before retro_load_game.
+// The gamertag in a profile's Account file (in a Xenia content folder:
+// <xuid>/FFFE07D1/00010000/<xuid>/Account), for frontends that import
+// profiles from a standalone Xenia. Written as UTF-8 with a terminating NUL
+// into `out`; false when the file cannot be read or decrypted, or `out` is
+// too small. Needs no game and no retro_init.
+extern "C" RETRO_API bool xfe_account_gamertag(const char* account_path,
+                                               char* out, size_t out_size) {
+  if (!account_path || !out || !out_size) {
+    return false;
+  }
+  std::ifstream file(
+      std::filesystem::path(reinterpret_cast<const char8_t*>(account_path)),
+      std::ios::binary);
+  std::vector<uint8_t> data((std::istreambuf_iterator<char>(file)),
+                            std::istreambuf_iterator<char>());
+  if (data.size() < sizeof(xe::kernel::xam::X_XAMACCOUNTINFO) + 0x18) {
+    return false;
+  }
+  xe::kernel::xam::X_XAMACCOUNTINFO account{};
+  // Retail consoles' key first, then the development kits', as Xenia does.
+  if (!xe::kernel::xam::ProfileManager::DecryptAccountFile(data.data(),
+                                                           &account) &&
+      !xe::kernel::xam::ProfileManager::DecryptAccountFile(data.data(),
+                                                           &account, true)) {
+    return false;
+  }
+  const std::string gamertag = account.GetGamertagString();
+  if (gamertag.size() + 1 > out_size) {
+    return false;
+  }
+  std::memcpy(out, gamertag.c_str(), gamertag.size() + 1);
+  return true;
+}
+
 extern "C" RETRO_API bool xfe_set_profile_name(const char* name) {
   const std::string value = name ? name : "";
   if (!value.empty() &&
