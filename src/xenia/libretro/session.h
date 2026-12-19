@@ -44,8 +44,12 @@ class Session {
   // (the frontend's Vulkan device) Xenia's Vulkan GPU draws the picture;
   // without one the null GPU runs the game with no picture. Returns null,
   // with the reason in `error`, if either fails.
+  // `profile_name` is player 1's profile (gamertag): signed in, made or the
+  // player 1 profile renamed to it. Empty: the first profile, made as
+  // "Player" when there is none.
   static std::unique_ptr<Session> Start(
       const SessionPaths& paths, const std::filesystem::path& game,
+      const std::string& profile_name,
       std::unique_ptr<ui::vulkan::VulkanProvider> provider, std::string& error);
 
   Emulator* emulator() const { return emulator_.get(); }

@@ -35,6 +35,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/libretro/audio.h"
 #include "xenia/libretro/input.h"
 #include "xenia/libretro/session.h"
@@ -165,6 +166,8 @@ std::filesystem::path StorageRoot() {
 }
 
 std::filesystem::path storage_root;
+// Player 1's profile name, from xfe_set_profile_name.
+std::string profile_name;
 std::unique_ptr<xe::libretro::Session> session;
 bool logging_ready = false;
 // The loaded game, started at context_reset when the picture is the
@@ -270,7 +273,7 @@ bool StartSession(std::unique_ptr<xe::ui::vulkan::VulkanProvider> provider) {
   cvars::draw_resolution_scale_y = int32_t(resolution_scale);
   xe::libretro::audio::Reset();
   xe::libretro::input::Reset(rumble_cb);
-  session = xe::libretro::Session::Start(Paths(), game_path,
+  session = xe::libretro::Session::Start(Paths(), game_path, profile_name,
                                          std::move(provider), error);
   if (!session) {
     Log(RETRO_LOG_ERROR, "Could not start %s: %s", game_path.c_str(),
@@ -310,6 +313,22 @@ void OnContextDestroy() {
 }  // namespace
 
 RETRO_API unsigned retro_api_version() { return RETRO_API_VERSION; }
+
+// Player 1's profile name (the gamertag games show), used from the next game
+// on: that profile is signed in, made when there is no profile yet, or player
+// 1's profile is renamed to it. 1-15 letters, digits and single spaces,
+// starting with a letter; anything else is refused (false). Empty or null
+// clears it. Frontends call it before retro_load_game.
+extern "C" RETRO_API bool xfe_set_profile_name(const char* name) {
+  const std::string value = name ? name : "";
+  if (!value.empty() &&
+      !xe::kernel::xam::ProfileManager::IsGamertagValid(value)) {
+    Log(RETRO_LOG_WARN, "Refused the profile name \"%s\"", value.c_str());
+    return false;
+  }
+  profile_name = value;
+  return true;
+}
 
 RETRO_API void retro_set_environment(retro_environment_t cb) {
   environ_cb = cb;

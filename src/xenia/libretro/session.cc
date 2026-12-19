@@ -9,10 +9,13 @@
 
 #include "xenia/libretro/session.h"
 
+#include <algorithm>
+#include <cctype>
 #include <utility>
 #include <vector>
 
 #include "xenia/base/logging.h"
+#include "xenia/base/string_util.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/null/null_graphics_system.h"
@@ -65,32 +68,94 @@ void MountCaches(Emulator& emulator) {
   }
 }
 
+bool SameGamertag(const std::string& a, const std::string& b) {
+  return a.size() == b.size() &&
+         std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+           return std::tolower(static_cast<unsigned char>(x)) ==
+                  std::tolower(static_cast<unsigned char>(y));
+         });
+}
+
+// Gives a profile a new gamertag, as Xenia's own profile editor does.
+bool Rename(kernel::xam::ProfileManager& profiles, uint64_t xuid,
+            const std::string& gamertag) {
+  const kernel::xam::X_XAMACCOUNTINFO* original = profiles.GetAccount(xuid);
+  if (!original) {
+    return false;
+  }
+  kernel::xam::X_XAMACCOUNTINFO account = *original;
+  std::ranges::fill(account.gamertag, u'\0');
+  string_util::copy_and_swap_truncating(
+      account.gamertag, xe::to_utf16(gamertag), std::size(account.gamertag));
+  profiles.MountProfile(xuid);
+  const bool renamed = profiles.UpdateAccount(xuid, &account);
+  profiles.DismountProfile(xuid);
+  return renamed;
+}
+
 // Player 1's profile, signed in before the game starts, as the standalone app
 // does with a profile chosen to log in on boot. Games that need a signed-in
 // player (most do for saves, some to leave their title screen) would
-// otherwise ask Xenia's sign-in dialog, which has no window here. The first
-// session makes the profile; it lives in the content folder from then on.
-void SignInPlayerOne(Emulator& emulator) {
+// otherwise ask Xenia's sign-in dialog, which has no window here. Profiles
+// live in the content folder.
+//   A name given: the profile with that gamertag; else a new one when there
+//   is none; else player 1's profile (the lowest XUID) renamed, so its saves
+//   follow the new name.
+//   No name: the lowest-XUID profile, made as "Player" when there is none.
+void SignInPlayerOne(Emulator& emulator, const std::string& name) {
   kernel::xam::ProfileManager* profiles =
       emulator.kernel_state()->xam_state()->profile_manager();
-  if (!profiles->GetAccountCount()) {
-    if (!profiles->CreateProfile(kDefaultGamertag, false)) {
-      XELOGE("Xenia for Emutastic: could not make a profile");
+  const std::string gamertag = name.empty() ? kDefaultGamertag : name;
+  const auto* accounts = profiles->GetAccounts();
+  uint64_t xuid = 0;
+  if (!name.empty()) {
+    for (const auto& [id, account] : *accounts) {
+      if (SameGamertag(account.GetGamertagString(), gamertag)) {
+        xuid = id;
+        break;
+      }
+    }
+  }
+  if (!xuid && accounts->empty()) {
+    if (!profiles->CreateProfile(gamertag, false)) {
+      XELOGE("Xenia for Emutastic: could not make the profile \"{}\"",
+             gamertag);
       return;
     }
-    XELOGI("Xenia for Emutastic: made the profile \"{}\"", kDefaultGamertag);
+    XELOGI("Xenia for Emutastic: made the profile \"{}\"", gamertag);
   }
-  if (profiles->GetProfile(uint8_t(0))) {
+  if (!xuid && !accounts->empty()) {
+    xuid = accounts->begin()->first;
+  }
+  if (!xuid) {
     return;
   }
-  const auto* accounts = profiles->GetAccounts();
-  if (!accounts || accounts->empty()) {
-    return;
+  // Renamed also when only the capitals differ: games show it as written.
+  const std::string old_name = profiles->GetAccount(xuid)->GetGamertagString();
+  const bool rename = !name.empty() && old_name != gamertag;
+  // Xenia signs in the last session's profile as it starts. A profile is
+  // renamed signed out (renaming mounts and unmounts its package, as Xenia's
+  // own editor does for profiles not signed in), then signed in again so the
+  // game sees the new name.
+  const kernel::xam::UserProfile* signed_in = profiles->GetProfile(uint8_t(0));
+  if (signed_in && signed_in->xuid() == xuid) {
+    if (!rename) {
+      return;
+    }
+    profiles->Logout(0, false);
   }
-  // The lowest XUID: the same profile every time when there are several.
-  const uint64_t xuid = accounts->begin()->first;
+  if (rename) {
+    if (Rename(*profiles, xuid, gamertag)) {
+      XELOGI("Xenia for Emutastic: renamed the profile \"{}\" to \"{}\"",
+             old_name, gamertag);
+    } else {
+      XELOGE("Xenia for Emutastic: could not rename the profile \"{}\"",
+             old_name);
+    }
+  }
   profiles->Login(xuid, 0);
-  XELOGI("Xenia for Emutastic: signed in profile {:016X} as player 1", xuid);
+  XELOGI("Xenia for Emutastic: signed in \"{}\" ({:016X}) as player 1",
+         profiles->GetAccount(xuid)->GetGamertagString(), xuid);
 }
 
 }  // namespace
@@ -118,6 +183,7 @@ ui::vulkan::VulkanPresenter* Session::presenter() const {
 
 std::unique_ptr<Session> Session::Start(
     const SessionPaths& paths, const std::filesystem::path& game,
+    const std::string& profile_name,
     std::unique_ptr<ui::vulkan::VulkanProvider> provider, std::string& error) {
   std::unique_ptr<Session> session(new Session());
   session->emulator_ = std::make_unique<Emulator>(
@@ -151,7 +217,7 @@ std::unique_ptr<Session> Session::Start(
     return nullptr;
   }
   MountCaches(emulator);
-  SignInPlayerOne(emulator);
+  SignInPlayerOne(emulator, profile_name);
 
   result = emulator.LaunchPath(game);
   if (XFAILED(result)) {

@@ -34,6 +34,7 @@
 //   --option KEY=VALUE     a core option's value
 //   --option@F KEY=VALUE   change an option before frame F
 //   --reset@F              retro_reset before frame F
+//   --profile NAME         player 1's profile name (xfe_set_profile_name)
 //   --wav FILE             the last game's audio as a 48 kHz stereo WAV
 //   --realtime             no faster than the core's frame rate
 //   --dump-maps DIR        copy /proc/self/smaps to DIR after each unload
@@ -135,6 +136,7 @@ bool Resolve(Library lib, const char* name, T& out) {
 // ---- Frontend state --------------------------------------------------------
 
 std::string system_dir;
+std::string profile_name;  // --profile
 std::string save_dir;
 std::vector<uint8_t> last_frame;
 unsigned last_w = 0, last_h = 0;
@@ -570,6 +572,19 @@ bool OpenCore(const std::string& path, Core& core) {
   std::fprintf(stderr, "xfe-retro-host: retro_init\n");
   core.init();
   std::fprintf(stderr, "xfe-retro-host: retro_init returned\n");
+  if (!profile_name.empty()) {
+    using SetProfileName = bool (*)(const char*);
+    auto set_profile_name = reinterpret_cast<SetProfileName>(
+        LibrarySymbol(core.lib, "xfe_set_profile_name"));
+    if (!set_profile_name) {
+      std::fprintf(stderr,
+                   "xfe-retro-host: the core has no xfe_set_profile_name\n");
+      return false;
+    }
+    std::printf(
+        "profile name \"%s\": %s\n", profile_name.c_str(),
+        set_profile_name(profile_name.c_str()) ? "accepted" : "refused");
+  }
   retro_system_info info{};
   core.get_system_info(&info);
   std::printf("core: %s %s, extensions %s\n", info.library_name,
@@ -601,7 +616,8 @@ int main(int argc, char** argv) {
         "usage: xfe-retro-host CORE SYSTEM_DIR [GAME ...] [--frames "
         "N] [--rounds N] [--reload-lib] [--check-teardown] "
         "[--png-every K DIR] [--press [pN:]INPUT[=V]@A-B] [--option K=V] "
-        "[--option@F K=V] [--reset@F] [--wav FILE] [--realtime] "
+        "[--option@F K=V] [--reset@F] [--profile NAME] [--wav FILE] "
+        "[--realtime] "
         "[--dump-maps DIR] [--no-hw-video] [--validate]\n");
     return 2;
   }
@@ -657,6 +673,8 @@ int main(int argc, char** argv) {
     } else if (a == "--dump-maps" && i + 1 < argc) {
       maps_dir = argv[++i];
       std::filesystem::create_directories(maps_dir);
+    } else if (a == "--profile" && i + 1 < argc) {
+      profile_name = argv[++i];
     } else if (a == "--wav" && i + 1 < argc) {
       wav_path = argv[++i];
       keep_wav = true;
