@@ -41,6 +41,17 @@ constexpr size_t kCushionFrames = 6 * kClientFrameSamples;
 // Past the cushion by this much (100 ms, after a long hitch of the frontend),
 // the backlog is dropped rather than played late.
 constexpr size_t kBacklogFrames = kSampleRate / 10;
+// The level the ring is held at on average (53 ms). Games hand their sound
+// over in blocks of up to 2048 samples, so the level swings by that much;
+// held here, it stays above the cushion through a whole block.
+constexpr size_t kTargetFrames = kCushionFrames + 4 * kClientFrameSamples;
+// How much faster or slower than real time the ring may be played (0.5%, a
+// pitch change no one hears): the guest's and the frontend's clocks drift by
+// far less.
+constexpr double kMaxRateCorrection = 0.005;
+// How quickly the averaged level follows the ring (about half a second of
+// runs), so a block's arrival is not mistaken for a trend.
+constexpr double kLevelSmoothing = 1.0 / 32.0;
 
 class Driver;
 
@@ -51,9 +62,12 @@ struct Mixer {
   std::vector<Driver*> drivers;
   // Game sound has reached the cushion once since the last Reset.
   bool started = false;
+  // The ring's level, averaged (kLevelSmoothing).
+  double level = 0.0;
   Stats stats;
   Clock::time_point first_submit;
   std::vector<float> mix;
+  std::vector<float> resampled;
   std::vector<int16_t> out;
 };
 
@@ -292,15 +306,20 @@ void Drain(retro_audio_sample_batch_t batch, size_t frames) {
     }
     if (!mixer.started && paced_queued >= kCushionFrames + frames) {
       mixer.started = true;
+      mixer.level = double(paced_queued);
     }
-    // A run's worth, plus anything over the cushion: Xenia keeps the game on
-    // the wall clock, so after a late run the frontend's queue has drained by
-    // as much as the ring gained (a frontend paced by its sound device's
-    // queue, as Emutastic paces this core, keeps that queue full this way).
-    // Below the cushion, after a stall, up to 1/16 of a run is held back
-    // until it's whole again; a backlog after a long hitch is dropped.
+    // Exactly a run's worth goes to the frontend: a frontend paced by its
+    // sound queue, as Emutastic paces this core, runs as often as that sound
+    // takes to play, so any other amount changes the frame rate it shows
+    // (handing over everything queued made it run only as often as the
+    // game's sound blocks arrive: every 43 ms for 2048-sample blocks, 23
+    // frames a second). The ring's averaged level is held at the target by
+    // playing it up to 0.5% faster or slower: slightly more or fewer of its
+    // frames are resampled into the run (dynamic rate control). A backlog
+    // after a long hitch is dropped.
     size_t take = 0;
     total = frames;
+    bool resample = false;
     if (!any_paced) {
       // The game is quiet or stalled; the media player may still play.
       take = frames;
@@ -318,22 +337,28 @@ void Drain(retro_audio_sample_batch_t batch, size_t frames) {
         mixer.stats.dropped_frames += drop;
         paced_queued -= drop;
       }
+      mixer.level += (double(paced_queued) - mixer.level) * kLevelSmoothing;
+      const double error =
+          (mixer.level - double(kTargetFrames)) / double(kTargetFrames);
+      const double correction =
+          std::clamp(error * 0.05, -kMaxRateCorrection, kMaxRateCorrection);
       const size_t want =
-          paced_queued >= kCushionFrames
-              ? std::max(frames, paced_queued - kCushionFrames)
-              : frames - std::min(kCushionFrames - paced_queued, frames / 16);
+          size_t(std::lround(double(frames) * (1.0 + correction)));
       if (want != frames) {
         ++mixer.stats.resized_runs;
       }
-      take = std::min(paced_queued, want);
-      if (take < want) {
-        // Ran dry: the rest of the run is silence.
-        ++mixer.stats.underruns;
+      if (paced_queued >= want) {
+        take = want;
+        resample = want != frames;
+      } else if (paced_queued >= frames) {
+        take = frames;
       } else {
-        total = take;
+        // Ran dry: the rest of the run is silence.
+        take = paced_queued;
+        ++mixer.stats.underruns;
       }
     }
-    mixer.mix.assign(total * 2, 0.0f);
+    mixer.mix.assign(std::max(take, total) * 2, 0.0f);
     size_t mixed = 0;
     for (Driver* driver : mixer.drivers) {
       if (driver->active() && (mixer.started || !driver->paced())) {
@@ -344,7 +369,23 @@ void Drain(retro_audio_sample_batch_t batch, size_t frames) {
       }
     }
     mixer.stats.drained_frames += total;
-    mixer.stats.silent_frames += total - mixed;
+    mixer.stats.silent_frames += total - std::min(mixed, total);
+    if (resample && take > 1 && total > 1) {
+      // `take` frames into `total`, linearly; the first and last frames stay
+      // where they are, so runs join without a step.
+      mixer.resampled.resize(total * 2);
+      const double step = double(take - 1) / double(total - 1);
+      for (size_t i = 0; i < total; ++i) {
+        const double at = double(i) * step;
+        const size_t j = std::min(size_t(at), take - 2);
+        const float t = float(at - double(j));
+        for (size_t c = 0; c < 2; ++c) {
+          const float a = mixer.mix[j * 2 + c], b = mixer.mix[(j + 1) * 2 + c];
+          mixer.resampled[i * 2 + c] = a + (b - a) * t;
+        }
+      }
+      mixer.mix.swap(mixer.resampled);
+    }
     mixer.out.resize(total * 2);
     const bool mute = cvars::mute;
     for (size_t i = 0; i < total * 2; ++i) {
@@ -377,6 +418,7 @@ void Reset() {
   Mixer& mixer = GetMixer();
   std::lock_guard<std::mutex> lock(mixer.mutex);
   mixer.started = false;
+  mixer.level = 0.0;
   mixer.stats = Stats();
 }
 

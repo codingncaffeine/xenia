@@ -45,6 +45,11 @@
 //                          running (exit 1 if it fails)
 //   --wav FILE             the last game's audio as a 48 kHz stereo WAV
 //   --realtime             no faster than the core's frame rate
+//   --pace-audio           pace runs as Emutastic paces this core: a modeled
+//                          sound device plays the core's sound in real time,
+//                          and the next run waits until its queue is back at
+//                          the setpoint and a frame period has passed; the
+//                          frame rate printed is then the one Emutastic shows
 //   --dump-maps DIR        copy /proc/self/smaps to DIR after each unload
 //   --no-hw-video          decline the core's Vulkan hardware rendering
 //   --validate             Vulkan validation layer on; exit 1 on any error
@@ -192,6 +197,9 @@ size_t last_pitch = 0;
 unsigned pixel_format = RETRO_PIXEL_FORMAT_0RGB1555;
 uint64_t video_calls = 0, dupe_frames = 0;
 uint64_t audio_frames = 0, audio_nonzero = 0;
+// --pace-audio: the modeled sound device's queue, in sample frames.
+bool pace_audio = false;
+double device_queue = 0.0;
 std::vector<int16_t> wav_samples;
 bool keep_wav = false;
 
@@ -323,6 +331,7 @@ void Video(const void* data, unsigned width, unsigned height, size_t pitch) {
 
 size_t AudioBatch(const int16_t* data, size_t frames) {
   audio_frames += frames;
+  device_queue += double(frames);
   for (size_t i = 0; i < frames * 2; ++i) {
     audio_nonzero += data[i] != 0;
   }
@@ -694,6 +703,8 @@ int main(int argc, char** argv) {
       check_teardown = true;
     } else if (a == "--realtime") {
       realtime = true;
+    } else if (a == "--pace-audio") {
+      pace_audio = true;
     } else if (a == "--no-hw-video") {
       hw_allowed = false;
     } else if (a == "--validate") {
@@ -821,6 +832,12 @@ int main(int argc, char** argv) {
           }
         }
       };
+      // --pace-audio: the modeled device starts at its setpoint.
+      device_queue = 48000.0 * 0.140;
+      auto device_clock = std::chrono::steady_clock::now();
+      auto run_start = device_clock;
+      auto window_start = device_clock;
+      uint64_t window_audio = 0;
       for (current_frame = 0; current_frame < frames; ++current_frame) {
         stall(current_frame);
         for (const auto& [at, package] : installs) {
@@ -873,7 +890,45 @@ int main(int argc, char** argv) {
           }
           last_frame.clear();
         }
-        if (realtime && av.timing.fps > 0) {
+        if (pace_audio && av.timing.fps > 0) {
+          // Emutastic's setpoint is its queue's prefill level; the device
+          // drains it at the sample rate.
+          constexpr double kSetpointFrames = 48000.0 * 0.140;
+          const auto period =
+              std::chrono::duration<double>(1.0 / av.timing.fps);
+          for (;;) {
+            const auto now = std::chrono::steady_clock::now();
+            const double drained =
+                std::chrono::duration<double>(now - device_clock).count() *
+                av.timing.sample_rate;
+            device_clock = now;
+            device_queue = std::max(0.0, device_queue - drained);
+            if (device_queue <= kSetpointFrames && now - run_start >= period) {
+              break;
+            }
+            // As Emutastic waits: sleep while more than 1.5 ms remain, then
+            // spin.
+            const double remaining_ms =
+                std::max((device_queue - kSetpointFrames) * 1000.0 /
+                             av.timing.sample_rate,
+                         std::chrono::duration<double, std::milli>(
+                             period - (now - run_start))
+                             .count());
+            if (remaining_ms > 1.5) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+          }
+          run_start = std::chrono::steady_clock::now();
+          if ((current_frame + 1) % 600 == 0) {
+            const double secs =
+                std::chrono::duration<double>(run_start - window_start).count();
+            std::printf("frames %u-%u: %.1f runs/s, %.0f sound frames a run\n",
+                        current_frame - 598, current_frame + 1, 600.0 / secs,
+                        double(audio_frames - window_audio) / 600.0);
+            window_start = run_start;
+            window_audio = audio_frames;
+          }
+        } else if (realtime && av.timing.fps > 0) {
           std::this_thread::sleep_until(
               t0 + std::chrono::duration_cast<std::chrono::nanoseconds>(
                        std::chrono::duration<double>((current_frame + 1) /
