@@ -160,7 +160,9 @@ void ReadGameConfig(const std::filesystem::path& file_path) {
 
     const auto config_key_node = config.at_path(config_key);
     if (config_key_node) {
-      config_var->LoadConfigValue(config_key_node.node());
+      // The game layer, so the global config's value comes back when the
+      // game config is unloaded (and is what SaveConfig writes).
+      config_var->LoadGameConfigValue(config_key_node.node());
     }
   }
   XELOGI("Loaded game config: {}", file_path);
@@ -305,8 +307,30 @@ void SetupConfig(const std::filesystem::path& config_folder) {
   }
 }
 
+std::filesystem::path game_config_folder_override;
+
+void SetGameConfigFolder(const std::filesystem::path& folder) {
+  game_config_folder_override = folder;
+}
+
+void UnloadGameConfig() {
+  if (!cvar::ConfigVars) {
+    return;
+  }
+  for (auto& it : *cvar::ConfigVars) {
+    static_cast<cvar::IConfigVar*>(it.second)->ResetGameConfigValue();
+  }
+}
+
 void LoadGameConfig(const std::string_view title_id) {
-  const auto game_config_folder = config_folder / "config";
+  // No folder known: nothing to read (not a path relative to the working
+  // directory).
+  if (game_config_folder_override.empty() && config_folder.empty()) {
+    return;
+  }
+  const auto game_config_folder = game_config_folder_override.empty()
+                                      ? config_folder / "config"
+                                      : game_config_folder_override;
   const auto game_config_path =
       game_config_folder / (std::string(title_id) + game_config_suffix);
   if (std::filesystem::exists(game_config_path)) {

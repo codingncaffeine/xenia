@@ -88,6 +88,9 @@ class IConfigVar : virtual public ICommandVar {
   virtual void LoadConfigValue(const toml::node* result) = 0;
   virtual void LoadGameConfigValue(const toml::node* result) = 0;
   virtual void ResetConfigValueToDefault() = 0;
+  // Drops the value a game config set, going back to the config's or the
+  // default. Returns whether there was one.
+  virtual bool ResetGameConfigValue() = 0;
 };
 
 template <class T>
@@ -140,6 +143,7 @@ class ConfigVar : public CommandVar<T>, virtual public IConfigVar {
   std::unique_ptr<T> game_config_value_ = nullptr;
   void UpdateValue() override;
   void ResetConfigValueToDefault() override;
+  bool ResetGameConfigValue() override;
 };
 
 #pragma warning(pop)
@@ -319,6 +323,15 @@ void ConfigVar<T>::OverrideConfigValue(T val) {
 template <class T>
 void ConfigVar<T>::ResetConfigValueToDefault() {
   SetConfigValue(this->default_value_);
+}
+template <class T>
+bool ConfigVar<T>::ResetGameConfigValue() {
+  if (!game_config_value_) {
+    return false;
+  }
+  game_config_value_.reset();
+  UpdateValue();
+  return true;
 }
 
 // CVars can be initialized before these, thus initialized on-demand using new.

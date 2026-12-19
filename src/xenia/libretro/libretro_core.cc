@@ -37,6 +37,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/config.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/kernel/xam/profile_manager.h"
@@ -202,6 +203,18 @@ std::filesystem::path StorageRoot() {
   return std::filesystem::absolute(root / "xbox360");
 }
 
+// The game data pack Emutastic installs beside the core (PLAN phase 10):
+// per-game settings in Xenia's game config format, <TITLEID>.config.toml.
+std::filesystem::path GameSettingsFolder() {
+  const char* dir = nullptr;
+  if (!environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) || !dir ||
+      !*dir) {
+    return {};
+  }
+  return std::filesystem::absolute(std::filesystem::path(dir) / "xenia-data" /
+                                   "settings");
+}
+
 std::filesystem::path storage_root;
 // Player 1's profile name, from xfe_set_profile_name.
 std::string profile_name;
@@ -214,6 +227,8 @@ void EndSession() {
   std::lock_guard<std::mutex> guard(xe::libretro::content::Lock());
   xe::libretro::content::SetRunning(nullptr, {});
   session.reset();
+  // The game's own settings end with it.
+  config::UnloadGameConfig();
 }
 // The loaded game, started at context_reset when the picture is the
 // frontend's Vulkan.
@@ -321,6 +336,8 @@ bool StartSession(std::unique_ptr<xe::ui::vulkan::VulkanProvider> provider) {
   // the trial.
   const char* license = OptionValue(kOptionArcadeLicense);
   cvars::license_mask = license && std::strcmp(license, "enabled") == 0 ? 1 : 0;
+  // Without a pack the folder does not exist and no game config is read.
+  config::SetGameConfigFolder(GameSettingsFolder());
   xe::libretro::audio::Reset();
   xe::libretro::input::Reset(rumble_cb);
   xe::libretro::SessionSettings settings;

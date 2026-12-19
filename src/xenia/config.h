@@ -25,6 +25,12 @@ toml::parse_result ParseFile(const std::filesystem::path& filename);
 namespace config {
 void SetupConfig(const std::filesystem::path& config_folder);
 void LoadGameConfig(const std::string_view title_id);
+// Ends the loaded game config's settings: every value it set goes back to the
+// config's or the default, so they do not carry over to the next title.
+void UnloadGameConfig();
+// Where game configs are read from instead of <config folder>/config, for a
+// host that keeps them elsewhere. Empty: the default.
+void SetGameConfigFolder(const std::filesystem::path& folder);
 void SaveConfig();
 }  // namespace config
 
