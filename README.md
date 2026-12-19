@@ -14,9 +14,10 @@ manual folder work.
 
 ## Status
 
-Early work. Games run in the core and show their picture through the
-frontend's Vulkan; there is no sound or controller input yet. Progress follows
-the plan below, one phase at a time.
+Early work, with no release yet. Phases 0 to 7 are done: games run in
+Emutastic for Linux with picture, sound, four controllers, saves and a console
+profile, and DLC and title updates install per game, also while the game runs.
+Progress follows the plan below, one phase at a time.
 
 | Phase | What it brings |
 | ----- | -------------- |

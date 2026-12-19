@@ -3,6 +3,8 @@
 add_library(xenia-libretro SHARED
   audio.cc
   audio.h
+  content.cc
+  content.h
   input.cc
   input.h
   graphics_system.cc

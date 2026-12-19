@@ -12,7 +12,7 @@ be reviewed on its own.
 | `.github/workflows/Linux_x86.yml` | Steps that check the core's exports and C++ runtime linking, run `xfe-retro-host` on it, and upload it as a zip | CI proves the core builds and loads on every push |
 | `.github/workflows/Windows_x86.yml` | The core and `xfe-retro-host` added to the build targets; steps that run the test frontend on the core (printing its exit code and keeping the core and test frontend when it fails) and upload it as a zip | The same, for Windows |
 | `src/xenia/base/logging.h`, `logging.cc` | `AddLogSink()` adds an output to the running logger | The core sends Xenia's log to the frontend's log |
-| `src/xenia/emulator.cc` | `CompleteLaunch` and the title icon skip the display window when there is none | A title can be launched without a window (it dereferenced a null window and hung) |
+| `src/xenia/emulator.cc` | `CompleteLaunch` and the title icon skip the display window when there is none; `ProcessContentPackageHeader` reads no icon without an ImGui drawer | A title can be launched without a window (it dereferenced a null window and hung), and add-on packages can be installed without one |
 | `src/xenia/kernel/xam/xam_ui.cc` | Dialogs report "not shown" without a window; the headless dispatch runs its callback directly without one | The guest's prompts get answers without a window |
 | `src/xenia/kernel/xam/achievement_manager.cc` | No achievement toast without a window | Same |
 | `src/xenia/kernel/kernel_state.cc` | The incompatible title update warning needs a window; `TerminateTitle` also terminates guest threads that were created but never started | A failed launch left the main thread waiting, and it started later on a destroyed emulator |

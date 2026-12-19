@@ -38,6 +38,11 @@
 //                          (F = --frames: after the last frame, before the
 //                          unload), as a frontend's open menu does
 //   --profile NAME         player 1's profile name (xfe_set_profile_name)
+//   --install@F PACKAGE    install an add-on package with xfe_content_install
+//                          on its own thread, started before frame F, into
+//                          the core's storage folder (SYSTEM_DIR/xbox360);
+//                          F past --frames: before the game, with no game
+//                          running (exit 1 if it fails)
 //   --wav FILE             the last game's audio as a 48 kHz stereo WAV
 //   --realtime             no faster than the core's frame rate
 //   --dump-maps DIR        copy /proc/self/smaps to DIR after each unload
@@ -48,6 +53,7 @@
 // Buttons: a b x y l r l2 r2 l3 r3 start select up down left right.
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdarg>
 #include <cstdint>
@@ -142,6 +148,44 @@ std::string system_dir;
 std::string profile_name;                           // --profile
 std::vector<std::pair<unsigned, unsigned>> stalls;  // --stall@F MS
 std::string save_dir;
+
+// --install@F: add-ons installed while the game runs, as a frontend's add-on
+// manager does from its own thread.
+typedef void (*ContentProgress)(uint64_t done, uint64_t total, void* user);
+typedef uint32_t (*ContentInstall)(const char*, const char*, ContentProgress,
+                                   void*, char*, size_t, char*, size_t);
+typedef void (*ContentClose)();
+std::vector<std::pair<unsigned, std::string>> installs;
+std::atomic<bool> install_failed{false};
+
+void PrintProgress(uint64_t done, uint64_t total, void* user) {
+  auto* last = static_cast<uint64_t*>(user);
+  if (done == total || done >= *last + total / 4) {
+    std::printf("  install progress %llu / %llu\n", (unsigned long long)done,
+                (unsigned long long)total);
+    *last = done;
+  }
+}
+
+bool InstallPackage(ContentInstall install, const std::string& package) {
+  char where[4096], why[512];
+  uint64_t last = 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  const uint32_t result =
+      install((save_dir + "/xbox360").c_str(), package.c_str(), PrintProgress,
+              &last, where, sizeof(where), why, sizeof(why));
+  const double secs =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  if (result) {
+    std::printf("install %s: failed %08X in %.2f s: %s\n", package.c_str(),
+                result, secs, why);
+    return false;
+  }
+  std::printf("install %s: installed in %.2f s at %s\n", package.c_str(), secs,
+              where);
+  return true;
+}
 std::vector<uint8_t> last_frame;
 unsigned last_w = 0, last_h = 0;
 size_t last_pitch = 0;
@@ -620,7 +664,8 @@ int main(int argc, char** argv) {
         "usage: xfe-retro-host CORE SYSTEM_DIR [GAME ...] [--frames "
         "N] [--rounds N] [--reload-lib] [--check-teardown] "
         "[--png-every K DIR] [--press [pN:]INPUT[=V]@A-B] [--option K=V] "
-        "[--option@F K=V] [--reset@F] [--stall@F MS] [--profile NAME] [--wav "
+        "[--option@F K=V] [--reset@F] [--stall@F MS] [--profile NAME] "
+        "[--install@F PACKAGE] [--wav "
         "FILE] "
         "[--realtime] "
         "[--dump-maps DIR] [--no-hw-video] [--validate]\n");
@@ -676,6 +721,8 @@ int main(int argc, char** argv) {
     } else if (a.rfind("--stall@", 0) == 0 && i + 1 < argc) {
       stalls.emplace_back(unsigned(std::atoi(a.c_str() + 8)),
                           unsigned(std::atoi(argv[++i])));
+    } else if (a.rfind("--install@", 0) == 0 && i + 1 < argc) {
+      installs.emplace_back(unsigned(std::atoi(a.c_str() + 10)), argv[++i]);
     } else if (a.rfind("--reset@", 0) == 0) {
       resets.push_back(unsigned(std::atoi(a.c_str() + 8)));
     } else if (a == "--dump-maps" && i + 1 < argc) {
@@ -713,6 +760,23 @@ int main(int argc, char** argv) {
       const std::string& game = games[g];
       if (reload_lib && !core.lib && !OpenCore(core_path, core)) {
         return 1;
+      }
+      auto install = reinterpret_cast<ContentInstall>(
+          LibrarySymbol(core.lib, "xfe_content_install"));
+      std::vector<std::thread> install_threads;
+      if (!installs.empty() && !install) {
+        std::fprintf(stderr, "xfe-retro-host: no xfe_content_install\n");
+        return 1;
+      }
+      // Past the last frame: before the game, with no game running.
+      for (const auto& [at, package] : installs) {
+        if (at >= frames && !InstallPackage(install, package)) {
+          install_failed = true;
+        }
+      }
+      if (!installs.empty()) {
+        reinterpret_cast<ContentClose>(
+            LibrarySymbol(core.lib, "xfe_content_close"))();
       }
       retro_game_info info{};
       info.path = game.c_str();
@@ -759,6 +823,16 @@ int main(int argc, char** argv) {
       };
       for (current_frame = 0; current_frame < frames; ++current_frame) {
         stall(current_frame);
+        for (const auto& [at, package] : installs) {
+          if (at == current_frame) {
+            std::printf("frame %u: installing %s\n", at, package.c_str());
+            install_threads.emplace_back([install, package] {
+              if (!InstallPackage(install, package)) {
+                install_failed = true;
+              }
+            });
+          }
+        }
         if (std::find(resets.begin(), resets.end(), current_frame) !=
             resets.end()) {
           std::printf("frame %u: retro_reset\n", current_frame);
@@ -818,6 +892,9 @@ int main(int argc, char** argv) {
           (unsigned long long)dupe_frames, last_w, last_h,
           (unsigned long long)audio_frames, (unsigned long long)audio_nonzero);
       stall(frames);
+      for (std::thread& thread : install_threads) {
+        thread.join();
+      }
       core.unload_game();
       // Emutastic's order: the game, then context_destroy and the device.
       hw_vulkan::Destroy();
@@ -846,6 +923,9 @@ int main(int argc, char** argv) {
   }
   if (keep_wav) {
     WriteWav(wav_path);
+  }
+  if (install_failed) {
+    status = 1;
   }
   CloseCore(core);
   const ProcessReport end = ReadProcess();

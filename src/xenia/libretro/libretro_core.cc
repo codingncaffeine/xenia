@@ -39,6 +39,7 @@
 #include "xenia/base/platform.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/libretro/audio.h"
+#include "xenia/libretro/content.h"
 #include "xenia/libretro/input.h"
 #include "xenia/libretro/session.h"
 #include "xenia/libretro/video.h"
@@ -202,6 +203,14 @@ std::filesystem::path storage_root;
 std::string profile_name;
 std::unique_ptr<xe::libretro::Session> session;
 bool logging_ready = false;
+
+// Ends the game's emulator. The add-on installer may be using it: it waits
+// for the install.
+void EndSession() {
+  std::lock_guard<std::mutex> guard(xe::libretro::content::Lock());
+  xe::libretro::content::SetRunning(nullptr, {});
+  session.reset();
+}
 // The loaded game, started at context_reset when the picture is the
 // frontend's Vulkan.
 std::string game_path;
@@ -319,8 +328,16 @@ bool StartSession(std::unique_ptr<xe::ui::vulkan::VulkanProvider> provider) {
       }
     }
   }
-  session = xe::libretro::Session::Start(Paths(), game_path, settings,
-                                         std::move(provider), error);
+  {
+    // One emulator at a time: the installer's goes first.
+    std::lock_guard<std::mutex> guard(xe::libretro::content::Lock());
+    xe::libretro::content::CloseIdle();
+    session = xe::libretro::Session::Start(Paths(), game_path, settings,
+                                           std::move(provider), error);
+    if (session) {
+      xe::libretro::content::SetRunning(session->emulator(), storage_root);
+    }
+  }
   if (!session) {
     Log(RETRO_LOG_ERROR, "Could not start %s: %s", game_path.c_str(),
         error.c_str());
@@ -352,7 +369,7 @@ void OnContextDestroy() {
   if (session) {
     Log(RETRO_LOG_WARN,
         "The frontend took its Vulkan device away; the game stops");
-    session.reset();
+    EndSession();
   }
 }
 
@@ -456,7 +473,11 @@ RETRO_API void retro_init() {
 
 RETRO_API void retro_deinit() {
   xe::libretro::video::Release();
-  session.reset();
+  EndSession();
+  {
+    std::lock_guard<std::mutex> guard(xe::libretro::content::Lock());
+    xe::libretro::content::CloseIdle();
+  }
   xe::libretro::video::Reset();
   if (logging_ready) {
     xe::ShutdownLogging();
@@ -501,7 +522,7 @@ RETRO_API bool retro_load_game(const retro_game_info* game) {
     Log(RETRO_LOG_ERROR, "The frontend refused XRGB8888");
     return false;
   }
-  session.reset();
+  EndSession();
   game_path = game->path;
   resolution_scale = ScaleOption();
   ReadInputOptions();
@@ -566,7 +587,7 @@ RETRO_API void retro_unload_game() {
   // The core's images go first: they keep guest output images (and so Xenia's
   // device) referenced.
   xe::libretro::video::Release();
-  session.reset();
+  EndSession();
   xe::libretro::video::Reset();
   // No motor is left running after the game.
   xe::libretro::input::Reset(rumble_cb);

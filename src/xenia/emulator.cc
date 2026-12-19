@@ -964,9 +964,12 @@ X_STATUS Emulator::ProcessContentPackageHeader(
   installation_info.content_size_ = package->GetPackageSize();
   installation_info.installation_state_ = InstallState::pending;
 
-  installation_info.icon_ = imgui_drawer_->LoadImGuiIcon(
-      std::span<const uint8_t>(header->content_metadata.title_thumbnail,
-                               header->content_metadata.title_thumbnail_size));
+  if (imgui_drawer_) {
+    installation_info.icon_ =
+        imgui_drawer_->LoadImGuiIcon(std::span<const uint8_t>(
+            header->content_metadata.title_thumbnail,
+            header->content_metadata.title_thumbnail_size));
+  }
 
   return X_STATUS_SUCCESS;
 }
