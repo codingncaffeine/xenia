@@ -1,6 +1,8 @@
 # Xenia for Emutastic: the libretro core and its test host.
 
 add_library(xenia-libretro SHARED
+  audio.cc
+  audio.h
   graphics_system.cc
   graphics_system.h
   libretro_core.cc
@@ -13,7 +15,6 @@ add_library(xenia-libretro SHARED
 # its own audio and input back ends, the debugger and Discord.
 target_link_libraries(xenia-libretro PRIVATE
   xenia-apu
-  xenia-apu-nop
   xenia-base
   xenia-core
   xenia-cpu

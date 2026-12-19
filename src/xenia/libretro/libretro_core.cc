@@ -34,6 +34,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/libretro/audio.h"
 #include "xenia/libretro/session.h"
 #include "xenia/libretro/video.h"
 #include "xenia/ui/vulkan/vulkan_provider.h"
@@ -59,8 +60,7 @@ constexpr unsigned kMaxWidth = 1920;
 constexpr unsigned kMaxHeight = 1080;
 constexpr unsigned kMaxScale = 3;
 constexpr double kFps = 60.0;
-constexpr double kSampleRate = 48000.0;
-constexpr size_t kAudioFramesPerRun = 800;  // 48000 / 60
+constexpr size_t kAudioFramesPerRun = xe::libretro::audio::kSampleRate / 60;
 
 retro_environment_t environ_cb = nullptr;
 retro_video_refresh_t video_cb = nullptr;
@@ -75,7 +75,6 @@ const retro_variable kVariables[] = {
 };
 
 std::vector<uint32_t> frame;
-std::vector<int16_t> silence;
 
 const char kLibraryVersion[] =
     "0.0.0 (" XE_BUILD_BRANCH "@" XE_BUILD_COMMIT_SHORT ")";
@@ -193,6 +192,7 @@ bool StartSession(std::unique_ptr<xe::ui::vulkan::VulkanProvider> provider) {
   std::string error;
   cvars::draw_resolution_scale_x = int32_t(resolution_scale);
   cvars::draw_resolution_scale_y = int32_t(resolution_scale);
+  xe::libretro::audio::Reset();
   session = xe::libretro::Session::Start(Paths(), game_path,
                                          std::move(provider), error);
   if (!session) {
@@ -274,7 +274,6 @@ RETRO_API void retro_init() {
   xe::AddLogSink(std::make_unique<RetroLogSink>());
   logging_ready = true;
   frame.assign(size_t(kWidth) * kHeight, 0xFF000000u);
-  silence.assign(kAudioFramesPerRun * 2, 0);
 }
 
 RETRO_API void retro_deinit() {
@@ -287,8 +286,6 @@ RETRO_API void retro_deinit() {
   }
   frame.clear();
   frame.shrink_to_fit();
-  silence.clear();
-  silence.shrink_to_fit();
 }
 
 RETRO_API void retro_get_system_info(retro_system_info* info) {
@@ -309,7 +306,7 @@ RETRO_API void retro_get_system_av_info(retro_system_av_info* info) {
       hw_video ? kMaxHeight * resolution_scale : kHeight;
   info->geometry.aspect_ratio = 16.0f / 9.0f;
   info->timing.fps = kFps;
-  info->timing.sample_rate = kSampleRate;
+  info->timing.sample_rate = xe::libretro::audio::kSampleRate;
 }
 
 RETRO_API void retro_set_controller_port_device(unsigned, unsigned) {}
@@ -355,7 +352,33 @@ RETRO_API bool retro_load_game_special(unsigned, const retro_game_info*,
   return false;
 }
 
+// How the game's sound kept time, for the log: the guest should hand over
+// 48,000 samples per second.
+void LogAudio() {
+  const xe::libretro::audio::Stats stats = xe::libretro::audio::GetStats();
+  if (!stats.guest_frames) {
+    Log(RETRO_LOG_INFO, "Audio: the game made no sound");
+    return;
+  }
+  const double samples = double(stats.guest_frames) * 256.0;
+  const double rate =
+      stats.guest_span_ms > 0.0 ? samples * 1000.0 / stats.guest_span_ms : 0.0;
+  Log(RETRO_LOG_INFO,
+      "Audio: %llu guest frames over %.0f ms (%.0f samples/s); %llu frames "
+      "drained, %llu of them silence, %llu underruns, %llu runs resized, "
+      "%llu frames dropped",
+      (unsigned long long)stats.guest_frames, stats.guest_span_ms, rate,
+      (unsigned long long)stats.drained_frames,
+      (unsigned long long)stats.silent_frames,
+      (unsigned long long)stats.underruns,
+      (unsigned long long)stats.resized_runs,
+      (unsigned long long)stats.dropped_frames);
+}
+
 RETRO_API void retro_unload_game() {
+  if (session) {
+    LogAudio();
+  }
   // The core's images go first: they keep guest output images (and so Xenia's
   // device) referenced.
   xe::libretro::video::Release();
@@ -378,9 +401,7 @@ RETRO_API void retro_run() {
   } else if (video_cb) {
     video_cb(frame.data(), kWidth, kHeight, kWidth * sizeof(uint32_t));
   }
-  if (audio_batch_cb) {
-    audio_batch_cb(silence.data(), kAudioFramesPerRun);
-  }
+  xe::libretro::audio::Drain(audio_batch_cb, kAudioFramesPerRun);
 }
 
 RETRO_API unsigned retro_get_region() { return RETRO_REGION_NTSC; }
