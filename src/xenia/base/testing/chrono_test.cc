@@ -148,4 +148,31 @@ TEST_CASE("WinSystemClock <-> steady_clock", "[clock_cast]") {
   }
 }
 
+TEST_CASE("Guest tick count keeps pace when polled often", "[clock]") {
+  // A guest that polls its clock in a tight loop updates it every few
+  // nanoseconds; the conversion to the 50 MHz guest clock must not drop the
+  // part of a guest tick each update leaves over.
+  cvars::clock_no_scaling = false;
+  const uint64_t old_frequency = Clock::guest_tick_frequency();
+  Clock::set_guest_tick_frequency(50000000);
+  Clock::set_guest_time_scalar(1.0);
+
+  const uint64_t host_frequency = Clock::QueryHostTickFrequency();
+  const uint64_t host_start = Clock::QueryHostTickCount();
+  const uint64_t guest_start = Clock::QueryGuestTickCount();
+  uint64_t host_now = host_start;
+  while (host_now - host_start < host_frequency / 10) {
+    Clock::QueryGuestTickCount();
+    host_now = Clock::QueryHostTickCount();
+  }
+  const uint64_t guest_ticks = Clock::QueryGuestTickCount() - guest_start;
+  const double expected = double(Clock::QueryHostTickCount() - host_start) *
+                          50000000.0 / double(host_frequency);
+  // Within 0.5% (the loss was 8% and more before the fix).
+  REQUIRE(double(guest_ticks) > expected * 0.995);
+  REQUIRE(double(guest_ticks) < expected * 1.005);
+
+  Clock::set_guest_tick_frequency(old_frequency);
+}
+
 }  // namespace xe::base::test

@@ -56,6 +56,10 @@ std::pair<uint64_t, uint64_t> guest_tick_ratio_ = std::make_pair(1, 1);
 uint64_t last_guest_tick_count_ = 0;
 // Last sampled host tick count.
 uint64_t last_host_tick_count_ = Clock::QueryHostTickCount();
+// Host ticks times the ratio's numerator not yet turned into a guest tick.
+// Without it each update drops up to a guest tick, and a guest that polls the
+// clock in a tight loop sees time run measurably slow.
+uint64_t guest_tick_remainder_ = 0;
 
 using tick_mutex_type = std::mutex;
 
@@ -88,6 +92,7 @@ void RecomputeGuestTickScalar() {
 
   std::lock_guard<tick_mutex_type> lock(tick_mutex_);
   guest_tick_ratio_ = frac;
+  guest_tick_remainder_ = 0;
 }
 
 // Update the guest timer for all threads.
@@ -107,9 +112,10 @@ uint64_t UpdateGuestClock() {
                                    ? host_tick_count - last_host_tick_count_
                                    : 0;
     last_host_tick_count_ = host_tick_count;
-    uint64_t guest_tick_delta =
-        host_tick_delta * guest_tick_ratio_.first / guest_tick_ratio_.second;
-    last_guest_tick_count_ += guest_tick_delta;
+    const uint64_t scaled =
+        host_tick_delta * guest_tick_ratio_.first + guest_tick_remainder_;
+    guest_tick_remainder_ = scaled % guest_tick_ratio_.second;
+    last_guest_tick_count_ += scaled / guest_tick_ratio_.second;
     return last_guest_tick_count_;
   } else {
     // Wait until another thread has finished updating the clock.
