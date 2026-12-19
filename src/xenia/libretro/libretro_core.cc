@@ -132,7 +132,10 @@ class RetroLogSink final : public xe::LogSink {
       }
     }
     if (log_cb) {
-      log_cb(level_, "[Xenia] %.*s\n", int(line.size()), line.data());
+      // Formatted here: a frontend's log callback may not support "%.*s"
+      // (Emutastic printed the format itself).
+      std::string text(line);
+      log_cb(level_, "[Xenia] %s\n", text.c_str());
     }
   }
 
