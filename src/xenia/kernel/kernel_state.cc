@@ -1010,6 +1010,15 @@ void KernelState::TerminateTitle() {
           thread->thread()->Suspend();
         }
         thread->Terminate(0);
+      } else if (thread->thread() &&
+                 xe::threading::Wait(thread->thread(), false,
+                                     std::chrono::milliseconds(0)) ==
+                     xe::threading::WaitResult::kTimeout) {
+        // Created but never started (still waiting for its first resume, as
+        // the main thread is when a launch fails). It waits where it can
+        // exit, and must not start once the title is gone.
+        terminated_threads.push_back(retain_object(thread));
+        thread->Terminate(0);
       }
 
       // Erase it from the thread list.
