@@ -31,6 +31,7 @@
 //   --reset@F              retro_reset before frame F
 //   --wav FILE             the last game's audio as a 48 kHz stereo WAV
 //   --realtime             no faster than the core's frame rate
+//   --dump-maps DIR        copy /proc/self/smaps to DIR after each unload
 // Buttons: a b x y l r l2 r2 l3 r3 start select up down left right.
 
 #include <algorithm>
@@ -57,6 +58,9 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#endif
+#if defined(__GLIBC__)
+#include <malloc.h>
 #endif
 
 #include "libretro/libretro.h"
@@ -319,6 +323,8 @@ struct ProcessReport {
   long maps = -1;
   long vm_size_kb = -1;
   long vm_rss_kb = -1;
+  long heap_in_use_kb = -1;  // allocated and not yet freed (glibc)
+  long rss_anon_kb = -1, rss_file_kb = -1, rss_shmem_kb = -1;
 };
 
 ProcessReport ReadProcess() {
@@ -341,17 +347,45 @@ ProcessReport ReadProcess() {
       report.vm_size_kb = std::atol(line.c_str() + 7);
     } else if (line.rfind("VmRSS:", 0) == 0) {
       report.vm_rss_kb = std::atol(line.c_str() + 6);
+    } else if (line.rfind("RssAnon:", 0) == 0) {
+      report.rss_anon_kb = std::atol(line.c_str() + 8);
+    } else if (line.rfind("RssFile:", 0) == 0) {
+      report.rss_file_kb = std::atol(line.c_str() + 8);
+    } else if (line.rfind("RssShmem:", 0) == 0) {
+      report.rss_shmem_kb = std::atol(line.c_str() + 9);
     }
   }
+#endif
+#if defined(__GLIBC__)
+  report.heap_in_use_kb = long(mallinfo2().uordblks / 1024);
 #endif
   return report;
 }
 
+void DumpMaps(const std::filesystem::path& path) {
+#if defined(__linux__)
+  std::error_code ec;
+  std::filesystem::copy_file("/proc/self/smaps", path,
+                             std::filesystem::copy_options::overwrite_existing,
+                             ec);
+  if (ec) {
+    // procfs files report size 0, so copy them by reading.
+    std::ifstream in("/proc/self/smaps");
+    std::ofstream out(path);
+    out << in.rdbuf();
+  }
+#endif
+}
+
 void PrintReport(const char* what, const ProcessReport& r) {
-  std::printf("%s: threads %ld, mappings %ld, VmSize %ld MB, VmRSS %ld MB\n",
-              what, r.threads, r.maps,
-              r.vm_size_kb < 0 ? -1 : r.vm_size_kb / 1024,
-              r.vm_rss_kb < 0 ? -1 : r.vm_rss_kb / 1024);
+  std::printf(
+      "%s: threads %ld, mappings %ld, VmSize %ld MB, VmRSS %ld MB (anon %ld, "
+      "file %ld, shmem %ld), heap in use %ld KB\n",
+      what, r.threads, r.maps, r.vm_size_kb < 0 ? -1 : r.vm_size_kb / 1024,
+      r.vm_rss_kb < 0 ? -1 : r.vm_rss_kb / 1024,
+      r.rss_anon_kb < 0 ? -1 : r.rss_anon_kb / 1024,
+      r.rss_file_kb < 0 ? -1 : r.rss_file_kb / 1024,
+      r.rss_shmem_kb < 0 ? -1 : r.rss_shmem_kb / 1024, r.heap_in_use_kb);
 }
 
 // ---- Core lifetime ---------------------------------------------------------
@@ -407,6 +441,8 @@ void CloseCore(Core& core) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // Line by line, so the output up to a crash is kept.
+  std::setvbuf(stdout, nullptr, _IOLBF, 0);
   if (argc < 3) {
     std::fprintf(stderr,
                  "usage: xfe-retro-host CORE SYSTEM_DIR [GAME ...] [--frames "
@@ -421,7 +457,7 @@ int main(int argc, char** argv) {
   std::vector<std::string> games;
   unsigned frames = 600, rounds = 1, png_every = 0;
   bool reload_lib = false, check_teardown = false, realtime = false;
-  std::filesystem::path png_dir;
+  std::filesystem::path png_dir, maps_dir;
   std::string wav_path;
   std::vector<unsigned> resets;
   std::vector<std::pair<unsigned, std::string>> option_changes;
@@ -463,6 +499,9 @@ int main(int argc, char** argv) {
       }
     } else if (a.rfind("--reset@", 0) == 0) {
       resets.push_back(unsigned(std::atoi(a.c_str() + 8)));
+    } else if (a == "--dump-maps" && i + 1 < argc) {
+      maps_dir = argv[++i];
+      std::filesystem::create_directories(maps_dir);
     } else if (a == "--wav" && i + 1 < argc) {
       wav_path = argv[++i];
       keep_wav = true;
@@ -479,6 +518,9 @@ int main(int argc, char** argv) {
 
   const ProcessReport baseline = ReadProcess();
   PrintReport("before the core", baseline);
+  if (!maps_dir.empty()) {
+    DumpMaps(maps_dir / "maps-before.txt");
+  }
 
   Core core;
   if (!OpenCore(core_path, core)) {
@@ -571,6 +613,11 @@ int main(int argc, char** argv) {
       std::snprintf(what, sizeof(what), "  after unload (round %u, game %zu)",
                     round, g + 1);
       PrintReport(what, after);
+      if (!maps_dir.empty()) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "maps-r%u-g%zu.txt", round, g + 1);
+        DumpMaps(maps_dir / name);
+      }
       // The core may keep its own threads alive while loaded; with the
       // library closed nothing of it may remain.
       if (check_teardown && reload_lib && after.threads > baseline.threads) {
@@ -587,6 +634,9 @@ int main(int argc, char** argv) {
   CloseCore(core);
   const ProcessReport end = ReadProcess();
   PrintReport("after the core", end);
+  if (!maps_dir.empty()) {
+    DumpMaps(maps_dir / "maps-end.txt");
+  }
   if (check_teardown && end.threads > baseline.threads) {
     std::fprintf(stderr,
                  "xfe-retro-host: %ld threads left over after retro_deinit\n",

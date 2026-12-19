@@ -7,20 +7,41 @@
  ******************************************************************************
  */
 
-// The libretro entry points. Phase 0: a stub that loads no game code. It
-// accepts a game path, then hands the frontend a black 1280x720 frame and
-// one frame's worth of silence per retro_run, so a frontend can exercise the
-// whole load / run / unload cycle against it.
+// The libretro entry points. Each loaded game is a Session: a whole Xenia
+// emulator built for it and destroyed when it is unloaded. The guest runs on
+// its own threads; there is no picture or sound yet (phase 1), so retro_run
+// hands the frontend a black frame and silence.
 
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include "libretro/libretro.h"
+#include "xenia/base/cvar.h"
+#include "xenia/base/logging.h"
+#include "xenia/base/platform.h"
+#include "xenia/libretro/session.h"
+#if XE_ARCH_AMD64
+#include "xenia/base/platform_amd64.h"
+#elif XE_ARCH_ARM64
+#include "xenia/base/platform_arm64.h"
+#endif
 #include "version.h"  // the core's own copy, see CMakeLists.txt
+
+DECLARE_path(log_file);
+DECLARE_bool(log_to_stdout);
+DECLARE_bool(headless);
 
 namespace {
 
@@ -36,7 +57,6 @@ retro_audio_sample_batch_t audio_batch_cb = nullptr;
 retro_input_poll_t input_poll_cb = nullptr;
 retro_log_printf_t log_cb = nullptr;
 
-std::string game_path;
 std::vector<uint32_t> frame;
 std::vector<int16_t> silence;
 
@@ -55,6 +75,70 @@ void Log(retro_log_level level, const char* format, ...) {
     std::fprintf(stderr, "[Xenia] %s\n", text);
   }
 }
+
+// Xenia's log into the frontend's log. Xenia hands a line over in pieces
+// (its prefix, then the text), so whole lines are assembled first. A line's
+// prefix starts with its level: '!' error, 'w' warning, 'i' info, others
+// debug; lines without a prefix continue the previous line's block.
+class RetroLogSink final : public xe::LogSink {
+ public:
+  void Write(const char* buf, size_t size) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pending_.append(buf, size);
+    size_t start = 0;
+    for (size_t end; (end = pending_.find('\n', start)) != std::string::npos;
+         start = end + 1) {
+      if (end > start) {
+        Emit(std::string_view(pending_).substr(start, end - start));
+      }
+    }
+    pending_.erase(0, start);
+  }
+  void Flush() override {}
+
+ private:
+  void Emit(std::string_view line) {
+    if (line.size() > 2 && line[1] == '>') {
+      switch (line[0]) {
+        case '!':
+          level_ = RETRO_LOG_ERROR;
+          break;
+        case 'w':
+          level_ = RETRO_LOG_WARN;
+          break;
+        case 'i':
+          level_ = RETRO_LOG_INFO;
+          break;
+        default:
+          level_ = RETRO_LOG_DEBUG;
+          break;
+      }
+    }
+    if (log_cb) {
+      log_cb(level_, "[Xenia] %.*s\n", int(line.size()), line.data());
+    }
+  }
+
+  std::mutex mutex_;
+  std::string pending_;
+  retro_log_level level_ = RETRO_LOG_INFO;
+};
+
+// Where the core keeps Xenia's data: <frontend save folder>/xbox360 (PLAN
+// D10), else <system folder>/xbox360.
+std::filesystem::path StorageRoot() {
+  const char* dir = nullptr;
+  if (!environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) || !dir ||
+      !*dir) {
+    environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir);
+  }
+  std::filesystem::path root = dir && *dir ? dir : ".";
+  return std::filesystem::absolute(root / "xbox360");
+}
+
+std::filesystem::path storage_root;
+std::unique_ptr<xe::libretro::Session> session;
+bool logging_ready = false;
 
 }  // namespace
 
@@ -81,16 +165,36 @@ RETRO_API void retro_set_input_poll(retro_input_poll_t cb) {
 RETRO_API void retro_set_input_state(retro_input_state_t) {}
 
 RETRO_API void retro_init() {
+#if XE_ARCH_AMD64
+  xe::amd64::InitFeatureFlags();
+#elif XE_ARCH_ARM64
+  xe::arm64::InitFeatureFlags();
+#endif
+  storage_root = StorageRoot();
+  std::error_code ec;
+  std::filesystem::create_directories(storage_root, ec);
+  cvars::log_file = storage_root / "xenia.log";
+  cvars::log_to_stdout = false;
+  // Xenia's own dialogs need its window; without one, the guest's prompts
+  // get their default answers.
+  cvars::headless = true;
+  xe::InitializeLogging("xenia_emutastic");
+  xe::AddLogSink(std::make_unique<RetroLogSink>());
+  logging_ready = true;
   frame.assign(size_t(kWidth) * kHeight, 0xFF000000u);
   silence.assign(kAudioFramesPerRun * 2, 0);
 }
 
 RETRO_API void retro_deinit() {
+  session.reset();
+  if (logging_ready) {
+    xe::ShutdownLogging();
+    logging_ready = false;
+  }
   frame.clear();
   frame.shrink_to_fit();
   silence.clear();
   silence.shrink_to_fit();
-  game_path.clear();
 }
 
 RETRO_API void retro_get_system_info(retro_system_info* info) {
@@ -127,9 +231,18 @@ RETRO_API bool retro_load_game(const retro_game_info* game) {
     Log(RETRO_LOG_ERROR, "The frontend refused XRGB8888");
     return false;
   }
-  game_path = game->path;
-  Log(RETRO_LOG_INFO, "Loaded %s (stub core: no game code runs)",
-      game_path.c_str());
+  session.reset();
+  xe::libretro::SessionPaths paths;
+  paths.storage_root = storage_root;
+  paths.content_root = storage_root / "content";
+  paths.cache_root = storage_root / "cache_host";
+  std::string error;
+  session = xe::libretro::Session::Start(paths, game->path, error);
+  if (!session) {
+    Log(RETRO_LOG_ERROR, "Could not start %s: %s", game->path, error.c_str());
+    return false;
+  }
+  Log(RETRO_LOG_INFO, "Started %s", game->path);
   return true;
 }
 
@@ -138,7 +251,14 @@ RETRO_API bool retro_load_game_special(unsigned, const retro_game_info*,
   return false;
 }
 
-RETRO_API void retro_unload_game() { game_path.clear(); }
+RETRO_API void retro_unload_game() {
+  session.reset();
+#if defined(__GLIBC__)
+  // A session frees a few hundred megabytes; give them back to the system
+  // instead of keeping them in the allocator while Emutastic runs on.
+  malloc_trim(0);
+#endif
+}
 
 RETRO_API void retro_run() {
   if (input_poll_cb) {

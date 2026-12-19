@@ -98,9 +98,10 @@ jobs:
       - name: Test the libretro core
         run: |-
           $bin = "build\bin\Windows\Release"
+          # Loads the core, initializes it, reads its info and shuts it down.
+          # Games aren't run on CI (there are none to run).
           New-Item -ItemType Directory -Force -Path core-test | Out-Null
-          Set-Content -Path core-test\stub.iso -Value "x"
-          & "$bin\xfe-retro-host.exe" "$bin\xenia_emutastic_libretro.dll" core-test core-test\stub.iso --frames 60 --rounds 2 --reload-lib
+          & "$bin\xfe-retro-host.exe" "$bin\xenia_emutastic_libretro.dll" core-test
           if ($LASTEXITCODE -ne 0) {
             echo "::error:: The test frontend failed on the core."
             exit 1

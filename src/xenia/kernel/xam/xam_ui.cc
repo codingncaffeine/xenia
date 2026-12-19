@@ -52,8 +52,12 @@ template <typename T>
 bool xeXamShowDialog(const std::function<T*()>& create_dialog,
                      std::function<void(T*)> close_callback,
                      xe::threading::Fence* closed_fence = nullptr) {
-  xe::ui::WindowedAppContext& app_context =
-      kernel_state()->emulator()->display_window()->app_context();
+  // Without a window (an embedding host) there is nowhere to draw a dialog.
+  xe::ui::Window* display_window = kernel_state()->emulator()->display_window();
+  if (!display_window) {
+    return false;
+  }
+  xe::ui::WindowedAppContext& app_context = display_window->app_context();
 
   return app_context.CallInUIThreadSynchronous([&]() {
     T* dialog = create_dialog();
@@ -268,8 +272,7 @@ X_RESULT xeXamDispatchDialogAsync(std::function<T*()> create_dialog,
 X_RESULT xeXamDispatchHeadlessAsync(std::function<void()> run_callback) {
   kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
 
-  auto display_window = kernel_state()->emulator()->display_window();
-  display_window->app_context().CallInUIThread([run_callback]() {
+  auto finish = [run_callback]() {
     run_callback();
 
     kernel_state()->xam_state()->SetUIActive(false);
@@ -281,7 +284,14 @@ X_RESULT xeXamDispatchHeadlessAsync(std::function<void()> run_callback) {
 
     std::thread thread(run);
     thread.detach();
-  });
+  };
+  // Without a window (an embedding host) there is no UI thread to defer to.
+  auto display_window = kernel_state()->emulator()->display_window();
+  if (display_window) {
+    display_window->app_context().CallInUIThread(finish);
+  } else {
+    finish();
+  }
 
   return X_ERROR_SUCCESS;
 }

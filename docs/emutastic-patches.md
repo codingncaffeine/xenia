@@ -11,3 +11,12 @@ be reviewed on its own.
 | `README.md` | Replaced by this fork's README; Canary's is in `docs/upstream-README.md` | This repository is the core's home |
 | `.github/workflows/Linux_x86.yml` | Steps that check the core's exports and C++ runtime linking, run `xfe-retro-host` on it, and upload it as a zip | CI proves the core builds and loads on every push |
 | `.github/workflows/Windows_x86.yml` | The core and `xfe-retro-host` added to the build targets; steps that run the test frontend on the core and upload it as a zip | The same, for Windows |
+| `src/xenia/base/logging.h`, `logging.cc` | `AddLogSink()` adds an output to the running logger | The core sends Xenia's log to the frontend's log |
+| `src/xenia/emulator.cc` | `CompleteLaunch` and the title icon skip the display window when there is none | A title can be launched without a window (it dereferenced a null window and hung) |
+| `src/xenia/kernel/xam/xam_ui.cc` | Dialogs report "not shown" without a window; the headless dispatch runs its callback directly without one | The guest's prompts get answers without a window |
+| `src/xenia/kernel/xam/achievement_manager.cc` | No achievement toast without a window | Same |
+| `src/xenia/kernel/kernel_state.cc` | The incompatible title update warning needs a window; `TerminateTitle` also terminates guest threads that were created but never started | A failed launch left the main thread waiting, and it started later on a destroyed emulator |
+| `src/xenia/apu/audio_media_player.cc` | The destructor stops and joins its worker thread | It destroyed a condition variable the worker still waited on, which hangs |
+| `src/xenia/apu/xma_decoder.cc`, `xma_decoder.h` | `Shutdown` deletes the XMA contexts (the array starts zeroed) | They were never freed: about 190 MB per emulator |
+| `src/xenia/apu/xma_context_new.cc`, `xma_context_master.cc`, `xma_context_old.cc` | The destructor frees the packet and its buffer | Leaked 128 KB per context |
+| `src/xenia/cpu/entry_table.cc` | `Delete` and `DeleteFailed` free the entries they remove (except one still compiling) | Entries leaked with every title |

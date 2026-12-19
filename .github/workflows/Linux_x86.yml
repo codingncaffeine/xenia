@@ -142,8 +142,10 @@ jobs:
             echo "::error::The core exports more than its entry points: $extra"
             exit 1
           fi
-          mkdir -p core-test && echo x > core-test/stub.iso
-          $bin/xfe-retro-host $core core-test core-test/stub.iso --frames 60 --rounds 2 --reload-lib --check-teardown
+          # Loads the core, initializes it, reads its info and shuts it down.
+          # Games aren't run on CI (there are none to run).
+          mkdir -p core-test
+          $bin/xfe-retro-host $core core-test --check-teardown
 
       - name: Package the libretro core
         id: package_core

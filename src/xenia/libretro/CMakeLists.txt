@@ -2,7 +2,41 @@
 
 add_library(xenia-libretro SHARED
   libretro_core.cc
+  session.cc
+  session.h
 )
+# Xenia's modules, as the standalone app links them, without its window,
+# its own audio and input back ends, the debugger and Discord.
+target_link_libraries(xenia-libretro PRIVATE
+  xenia-apu
+  xenia-apu-nop
+  xenia-base
+  xenia-core
+  xenia-cpu
+  xenia-gpu
+  xenia-gpu-null
+  xenia-hid
+  xenia-hid-nop
+  xenia-kernel
+  xenia-patcher
+  xenia-ui
+  xenia-vfs
+  aes_128
+  capstone
+  fmt
+  dxbc
+  imgui
+  libavcodec
+  libavutil
+  mspack
+  snappy
+  xxhash
+)
+if(XE_TARGET_X86_64)
+  target_link_libraries(xenia-libretro PRIVATE xenia-cpu-backend-x64)
+elseif(XE_TARGET_AARCH64)
+  target_link_libraries(xenia-libretro PRIVATE xenia-cpu-backend-a64)
+endif()
 set_target_properties(xenia-libretro PROPERTIES
   OUTPUT_NAME xenia_emutastic_libretro
   PREFIX ""

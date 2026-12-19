@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -84,6 +85,9 @@ class DebugPrintLogSink final : public LogSink {
 // Must be called on startup.
 void InitializeLogging(const std::string_view app_name);
 void ShutdownLogging();
+// Adds an output to the running logger (after InitializeLogging), such as a
+// host application's own log.
+void AddLogSink(std::unique_ptr<LogSink> sink);
 void FlushLog();
 
 namespace logging {
