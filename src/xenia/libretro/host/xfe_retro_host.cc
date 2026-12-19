@@ -82,6 +82,7 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <sys/prctl.h>
 #endif
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -666,6 +667,11 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
 #else
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
+  // A profiler outside the process tree may attach (Yama allows only
+  // ancestors by default).
+  if (std::getenv("XFE_HOST_PTRACE_ANY")) {
+    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+  }
 #endif
   if (argc < 3) {
     std::fprintf(
@@ -838,6 +844,7 @@ int main(int argc, char** argv) {
       auto run_start = device_clock;
       auto window_start = device_clock;
       uint64_t window_audio = 0;
+      uint64_t window_new = 0;
       for (current_frame = 0; current_frame < frames; ++current_frame) {
         stall(current_frame);
         for (const auto& [at, package] : installs) {
@@ -922,11 +929,15 @@ int main(int argc, char** argv) {
           if ((current_frame + 1) % 600 == 0) {
             const double secs =
                 std::chrono::duration<double>(run_start - window_start).count();
-            std::printf("frames %u-%u: %.1f runs/s, %.0f sound frames a run\n",
-                        current_frame - 598, current_frame + 1, 600.0 / secs,
-                        double(audio_frames - window_audio) / 600.0);
+            std::printf(
+                "frames %u-%u: %.1f runs/s, %.1f new pictures/s, %.0f sound "
+                "frames a run\n",
+                current_frame - 598, current_frame + 1, 600.0 / secs,
+                double(hw_frames - window_new) / secs,
+                double(audio_frames - window_audio) / 600.0);
             window_start = run_start;
             window_audio = audio_frames;
+            window_new = hw_frames;
           }
         } else if (realtime && av.timing.fps > 0) {
           std::this_thread::sleep_until(
