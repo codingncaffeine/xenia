@@ -221,6 +221,25 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
       return;
     }
   }
+
+  // Not a fault of Xenia's: the handler that was there before takes it (a
+  // managed runtime turns its own faults into exceptions). Returning would
+  // run the faulting instruction again, forever.
+  const struct sigaction& original = signal_number == SIGILL
+                                         ? original_sigill_handler_
+                                         : original_sigsegv_handler_;
+  if ((original.sa_flags & SA_SIGINFO) && original.sa_sigaction) {
+    original.sa_sigaction(signal_number, signal_info, signal_context);
+    return;
+  }
+  if (!(original.sa_flags & SA_SIGINFO) && original.sa_handler != SIG_DFL &&
+      original.sa_handler != SIG_IGN) {
+    original.sa_handler(signal_number);
+    return;
+  }
+  // None: the default action (the process ends with a core dump) when the
+  // instruction faults again.
+  signal(signal_number, SIG_DFL);
 }
 
 void ExceptionHandler::Install(Handler fn, void* data) {
