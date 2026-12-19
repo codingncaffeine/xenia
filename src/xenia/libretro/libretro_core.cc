@@ -80,11 +80,37 @@ const char kOptionScale[] = "xenia_resolution_scale";
 const char kOptionControllers[] = "xenia_controllers";
 const char kOptionGuideChord[] = "xenia_guide_chord";
 const char kOptionArcadeLicense[] = "xenia_arcade_license";
+const char kOptionLanguage[] = "xenia_language";
+// The console's languages, in XLanguage order (1 = English); the gap at 10
+// is not a language.
+const char* const kLanguages[] = {
+    "English",
+    "Japanese",
+    "German",
+    "French",
+    "Spanish",
+    "Italian",
+    "Korean",
+    "Traditional Chinese",
+    "Portuguese",
+    nullptr,
+    "Polish",
+    "Russian",
+    "Swedish",
+    "Turkish",
+    "Norwegian",
+    "Dutch",
+    "Simplified Chinese",
+};
 const retro_variable kVariables[] = {
     {kOptionScale, "Internal resolution (next game); 1x|2x|3x"},
     {kOptionControllers, "Controllers connected; 1|2|3|4"},
     {kOptionGuideChord,
      "Guide button: hold Select + Start for a second; enabled|disabled"},
+    {kOptionLanguage,
+     "Console language (next game); English|Japanese|German|French|Spanish|"
+     "Italian|Korean|Traditional Chinese|Portuguese|Polish|Russian|Swedish|"
+     "Turkish|Norwegian|Dutch|Simplified Chinese"},
     {kOptionArcadeLicense,
      "Arcade games as the full version (next game); disabled|enabled"},
     {nullptr, nullptr},
@@ -284,7 +310,16 @@ bool StartSession(std::unique_ptr<xe::ui::vulkan::VulkanProvider> provider) {
   cvars::license_mask = license && std::strcmp(license, "enabled") == 0 ? 1 : 0;
   xe::libretro::audio::Reset();
   xe::libretro::input::Reset(rumble_cb);
-  session = xe::libretro::Session::Start(Paths(), game_path, profile_name,
+  xe::libretro::SessionSettings settings;
+  settings.profile_name = profile_name;
+  if (const char* language = OptionValue(kOptionLanguage)) {
+    for (size_t i = 0; i < std::size(kLanguages); ++i) {
+      if (kLanguages[i] && std::strcmp(kLanguages[i], language) == 0) {
+        settings.language = uint32_t(i + 1);
+      }
+    }
+  }
+  session = xe::libretro::Session::Start(Paths(), game_path, settings,
                                          std::move(provider), error);
   if (!session) {
     Log(RETRO_LOG_ERROR, "Could not start %s: %s", game_path.c_str(),

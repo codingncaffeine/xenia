@@ -22,6 +22,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_state.h"
+#include "xenia/kernel/xconfig.h"
 #include "xenia/libretro/audio.h"
 #include "xenia/libretro/graphics_system.h"
 #include "xenia/libretro/input.h"
@@ -66,6 +67,16 @@ void MountCaches(Emulator& emulator) {
     }
     fs->RegisterSymbolicLink(mount.link, mount.device);
   }
+}
+
+// The console's language setting, as the system settings write it.
+void SetLanguage(Emulator& emulator, uint32_t language) {
+  if (language == 0 || language >= uint32_t(XLanguage::kMaxLanguages)) {
+    return;
+  }
+  const xe::be<uint32_t> value = language;
+  emulator.kernel_state()->xconfig()->WriteSetting(
+      kernel::XCONFIG_USER_CATEGORY, kernel::XCONFIG_USER_LANGUAGE, &value);
 }
 
 bool SameGamertag(const std::string& a, const std::string& b) {
@@ -183,7 +194,7 @@ ui::vulkan::VulkanPresenter* Session::presenter() const {
 
 std::unique_ptr<Session> Session::Start(
     const SessionPaths& paths, const std::filesystem::path& game,
-    const std::string& profile_name,
+    const SessionSettings& settings,
     std::unique_ptr<ui::vulkan::VulkanProvider> provider, std::string& error) {
   std::unique_ptr<Session> session(new Session());
   session->emulator_ = std::make_unique<Emulator>(
@@ -217,7 +228,8 @@ std::unique_ptr<Session> Session::Start(
     return nullptr;
   }
   MountCaches(emulator);
-  SignInPlayerOne(emulator, profile_name);
+  SetLanguage(emulator, settings.language);
+  SignInPlayerOne(emulator, settings.profile_name);
 
   result = emulator.LaunchPath(game);
   if (XFAILED(result)) {

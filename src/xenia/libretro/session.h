@@ -10,6 +10,7 @@
 #ifndef XENIA_LIBRETRO_SESSION_H_
 #define XENIA_LIBRETRO_SESSION_H_
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -34,6 +35,17 @@ struct SessionPaths {
   std::filesystem::path cache_root;
 };
 
+// What the frontend chose for the console, applied before the game starts.
+struct SessionSettings {
+  // Player 1's profile (gamertag): signed in, made or the player 1 profile
+  // renamed to it. Empty: the first profile, made as "Player" when there is
+  // none.
+  std::string profile_name;
+  // The console's language (Xenia's XLanguage: 1 English ... 17 Simplified
+  // Chinese), which games show their text in.
+  uint32_t language = 1;
+};
+
 // One game's run: a whole Emulator, built for the game and destroyed with it.
 // Nothing of one session is reused by the next (PLAN phase 1).
 class Session {
@@ -44,12 +56,9 @@ class Session {
   // (the frontend's Vulkan device) Xenia's Vulkan GPU draws the picture;
   // without one the null GPU runs the game with no picture. Returns null,
   // with the reason in `error`, if either fails.
-  // `profile_name` is player 1's profile (gamertag): signed in, made or the
-  // player 1 profile renamed to it. Empty: the first profile, made as
-  // "Player" when there is none.
   static std::unique_ptr<Session> Start(
       const SessionPaths& paths, const std::filesystem::path& game,
-      const std::string& profile_name,
+      const SessionSettings& settings,
       std::unique_ptr<ui::vulkan::VulkanProvider> provider, std::string& error);
 
   Emulator* emulator() const { return emulator_.get(); }
