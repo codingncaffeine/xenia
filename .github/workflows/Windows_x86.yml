@@ -103,9 +103,22 @@ jobs:
           New-Item -ItemType Directory -Force -Path core-test | Out-Null
           & "$bin\xfe-retro-host.exe" "$bin\xenia_emutastic_libretro.dll" core-test
           if ($LASTEXITCODE -ne 0) {
-            echo "::error:: The test frontend failed on the core."
+            echo ("::error:: The test frontend failed on the core (exit code 0x{0:X8})." -f $LASTEXITCODE)
             exit 1
           }
+
+      - name: Upload the core test files after a failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: core-test-failure
+          path: |
+            build/bin/Windows/Release/xenia_emutastic_libretro.dll
+            build/bin/Windows/Release/xenia_emutastic_libretro.pdb
+            build/bin/Windows/Release/xfe-retro-host.exe
+            build/bin/Windows/Release/xfe-retro-host.pdb
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Package the libretro core
         id: package_core

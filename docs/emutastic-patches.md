@@ -10,7 +10,7 @@ be reviewed on its own.
 | `CMakeLists.txt` | Option `XENIA_BUILD_LIBRETRO` (on by default); when on, `CMAKE_POSITION_INDEPENDENT_CODE` is on and `src/xenia/libretro` is added | The core is a shared library that links Xenia's static modules, which must be position-independent for that |
 | `README.md` | Replaced by this fork's README; Canary's is in `docs/upstream-README.md` | This repository is the core's home |
 | `.github/workflows/Linux_x86.yml` | Steps that check the core's exports and C++ runtime linking, run `xfe-retro-host` on it, and upload it as a zip | CI proves the core builds and loads on every push |
-| `.github/workflows/Windows_x86.yml` | The core and `xfe-retro-host` added to the build targets; steps that run the test frontend on the core and upload it as a zip | The same, for Windows |
+| `.github/workflows/Windows_x86.yml` | The core and `xfe-retro-host` added to the build targets; steps that run the test frontend on the core (printing its exit code and keeping the core and test frontend when it fails) and upload it as a zip | The same, for Windows |
 | `src/xenia/base/logging.h`, `logging.cc` | `AddLogSink()` adds an output to the running logger | The core sends Xenia's log to the frontend's log |
 | `src/xenia/emulator.cc` | `CompleteLaunch` and the title icon skip the display window when there is none | A title can be launched without a window (it dereferenced a null window and hung) |
 | `src/xenia/kernel/xam/xam_ui.cc` | Dialogs report "not shown" without a window; the headless dispatch runs its callback directly without one | The guest's prompts get answers without a window |

@@ -450,6 +450,7 @@ void PrintReport(const char* what, const ProcessReport& r) {
 
 bool OpenCore(const std::string& path, Core& core) {
   core = Core{};
+  std::fprintf(stderr, "xfe-retro-host: loading %s\n", path.c_str());
   core.lib = OpenLibrary(path.c_str());
   if (!core.lib) {
     std::fprintf(stderr, "xfe-retro-host: %s\n", LibraryError().c_str());
@@ -480,7 +481,9 @@ bool OpenCore(const std::string& path, Core& core) {
   core.set_audio_sample_batch(AudioBatch);
   core.set_input_poll(InputPoll);
   core.set_input_state(InputState);
+  std::fprintf(stderr, "xfe-retro-host: retro_init\n");
   core.init();
+  std::fprintf(stderr, "xfe-retro-host: retro_init returned\n");
   retro_system_info info{};
   core.get_system_info(&info);
   std::printf("core: %s %s, extensions %s\n", info.library_name,
@@ -499,8 +502,13 @@ void CloseCore(Core& core) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  // Line by line, so the output up to a crash is kept.
+  // Line by line, so the output up to a crash is kept (Windows has no line
+  // buffering: unbuffered there).
+#if defined(_WIN32)
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+#else
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#endif
   if (argc < 3) {
     std::fprintf(stderr,
                  "usage: xfe-retro-host CORE SYSTEM_DIR [GAME ...] [--frames "
