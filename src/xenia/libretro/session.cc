@@ -16,6 +16,9 @@
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/null/null_graphics_system.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/profile_manager.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/libretro/audio.h"
 #include "xenia/libretro/graphics_system.h"
 #include "xenia/libretro/input.h"
@@ -29,6 +32,8 @@ namespace xe {
 namespace libretro {
 
 namespace {
+
+constexpr char kDefaultGamertag[] = "Player";
 
 // The cache partitions games write to, mounted as the standalone app does
 // with its default settings. Order matters: cache0 and cache1 before cache,
@@ -58,6 +63,34 @@ void MountCaches(Emulator& emulator) {
     }
     fs->RegisterSymbolicLink(mount.link, mount.device);
   }
+}
+
+// Player 1's profile, signed in before the game starts, as the standalone app
+// does with a profile chosen to log in on boot. Games that need a signed-in
+// player (most do for saves, some to leave their title screen) would
+// otherwise ask Xenia's sign-in dialog, which has no window here. The first
+// session makes the profile; it lives in the content folder from then on.
+void SignInPlayerOne(Emulator& emulator) {
+  kernel::xam::ProfileManager* profiles =
+      emulator.kernel_state()->xam_state()->profile_manager();
+  if (!profiles->GetAccountCount()) {
+    if (!profiles->CreateProfile(kDefaultGamertag, false)) {
+      XELOGE("Xenia for Emutastic: could not make a profile");
+      return;
+    }
+    XELOGI("Xenia for Emutastic: made the profile \"{}\"", kDefaultGamertag);
+  }
+  if (profiles->GetProfile(uint8_t(0))) {
+    return;
+  }
+  const auto* accounts = profiles->GetAccounts();
+  if (!accounts || accounts->empty()) {
+    return;
+  }
+  // The lowest XUID: the same profile every time when there are several.
+  const uint64_t xuid = accounts->begin()->first;
+  profiles->Login(xuid, 0);
+  XELOGI("Xenia for Emutastic: signed in profile {:016X} as player 1", xuid);
 }
 
 }  // namespace
@@ -118,6 +151,7 @@ std::unique_ptr<Session> Session::Start(
     return nullptr;
   }
   MountCaches(emulator);
+  SignInPlayerOne(emulator);
 
   result = emulator.LaunchPath(game);
   if (XFAILED(result)) {
