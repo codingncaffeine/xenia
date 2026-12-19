@@ -736,6 +736,13 @@ void ContentManager::CloseOpenedFilesFromContent(
   }
 }
 
+// The largest hard drive the console shipped with (500 GB). Games were never
+// tested against more: on a multi-terabyte host disk some overflow their own
+// arithmetic or read only the low 32 bits of the size and see a negative
+// number, then report the storage device as full. The low 32 bits of this
+// value are positive as a signed number too.
+constexpr uint64_t kMaxReportedContentSpace = 500'000'000'000ull;
+
 uint64_t ContentManager::GetContentTotalSpace() const {
   std::error_code ec;
   const auto drive_stats = std::filesystem::space(root_path_, ec);
@@ -744,7 +751,7 @@ uint64_t ContentManager::GetContentTotalSpace() const {
     return 0;
   }
 
-  return drive_stats.capacity;
+  return std::min<uint64_t>(drive_stats.capacity, kMaxReportedContentSpace);
 }
 
 uint64_t ContentManager::GetContentFreeSpace() const {
@@ -755,7 +762,7 @@ uint64_t ContentManager::GetContentFreeSpace() const {
     return 0;
   }
 
-  return drive_stats.free;
+  return std::min<uint64_t>(drive_stats.free, kMaxReportedContentSpace);
 }
 
 bool ContentManager::UpdateSpaData(vfs::Entry* spa_file_update) {
