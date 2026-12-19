@@ -16,6 +16,12 @@
 
 namespace xe {
 class Emulator;
+namespace ui {
+namespace vulkan {
+class VulkanPresenter;
+class VulkanProvider;
+}  // namespace vulkan
+}  // namespace ui
 }  // namespace xe
 
 namespace xe {
@@ -34,18 +40,24 @@ class Session {
  public:
   ~Session();
 
-  // Builds the emulator (no window, no presentation) and launches the game.
-  // Returns null, with the reason in `error`, if either fails.
-  static std::unique_ptr<Session> Start(const SessionPaths& paths,
-                                        const std::filesystem::path& game,
-                                        std::string& error);
+  // Builds the emulator (no window) and launches the game. With a provider
+  // (the frontend's Vulkan device) Xenia's Vulkan GPU draws the picture;
+  // without one the null GPU runs the game with no picture. Returns null,
+  // with the reason in `error`, if either fails.
+  static std::unique_ptr<Session> Start(
+      const SessionPaths& paths, const std::filesystem::path& game,
+      std::unique_ptr<ui::vulkan::VulkanProvider> provider, std::string& error);
 
   Emulator* emulator() const { return emulator_.get(); }
+
+  // The presenter that keeps the guest output; null with the null GPU.
+  ui::vulkan::VulkanPresenter* presenter() const;
 
  private:
   Session() = default;
 
   std::unique_ptr<Emulator> emulator_;
+  bool has_vulkan_ = false;
 };
 
 }  // namespace libretro

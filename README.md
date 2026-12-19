@@ -14,8 +14,9 @@ manual folder work.
 
 ## Status
 
-Early work. The core builds and loads in a frontend but does not run games
-yet. Progress follows the plan below, one phase at a time.
+Early work. Games run in the core and show their picture through the
+frontend's Vulkan; there is no sound or controller input yet. Progress follows
+the plan below, one phase at a time.
 
 | Phase | What it brings |
 | ----- | -------------- |
@@ -57,9 +58,16 @@ describes, then build the core and its test frontend:
 The core ends up in `build/bin/Linux/Release/xenia_emutastic_libretro.so`
 (`build\bin\Windows\Release\xenia_emutastic_libretro.dll` on Windows).
 
+The core needs a frontend with Vulkan hardware rendering and the libretro
+context negotiation interface: it makes its Vulkan device on the frontend's
+instance and hands each frame over as an image. Its option
+`xenia_resolution_scale` (1x, 2x or 3x) sets the internal resolution for the
+next game; above 1x the graphics card needs sparse binding.
+
 `xfe-retro-host` is a small frontend without a window, used for testing: it
 loads the core, runs games for a set number of frames and saves pictures of
-them. Run it without arguments to see its options.
+them, taking the core's frames the way Emutastic for Linux does. Run it
+without arguments to see its options.
 
 ## How it relates to Xenia Canary
 

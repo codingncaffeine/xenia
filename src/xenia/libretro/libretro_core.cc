@@ -9,12 +9,15 @@
 
 // The libretro entry points. Each loaded game is a Session: a whole Xenia
 // emulator built for it and destroyed when it is unloaded. The guest runs on
-// its own threads; there is no picture or sound yet (phase 1), so retro_run
-// hands the frontend a black frame and silence.
+// its own threads. With the frontend's Vulkan (video.cc) the session starts
+// once the frontend's device exists (context_reset) and retro_run hands over
+// the guest's frames; without it the game runs with a black picture. There
+// is no sound yet (phase 3).
 
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -32,6 +35,8 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #include "xenia/libretro/session.h"
+#include "xenia/libretro/video.h"
+#include "xenia/ui/vulkan/vulkan_provider.h"
 #if XE_ARCH_AMD64
 #include "xenia/base/platform_amd64.h"
 #elif XE_ARCH_ARM64
@@ -42,11 +47,17 @@
 DECLARE_path(log_file);
 DECLARE_bool(log_to_stdout);
 DECLARE_bool(headless);
+DECLARE_int32(draw_resolution_scale_x);
+DECLARE_int32(draw_resolution_scale_y);
 
 namespace {
 
 constexpr unsigned kWidth = 1280;
 constexpr unsigned kHeight = 720;
+// The largest front buffer a game may use (1080p titles), per scale step.
+constexpr unsigned kMaxWidth = 1920;
+constexpr unsigned kMaxHeight = 1080;
+constexpr unsigned kMaxScale = 3;
 constexpr double kFps = 60.0;
 constexpr double kSampleRate = 48000.0;
 constexpr size_t kAudioFramesPerRun = 800;  // 48000 / 60
@@ -56,6 +67,12 @@ retro_video_refresh_t video_cb = nullptr;
 retro_audio_sample_batch_t audio_batch_cb = nullptr;
 retro_input_poll_t input_poll_cb = nullptr;
 retro_log_printf_t log_cb = nullptr;
+
+const char kOptionScale[] = "xenia_resolution_scale";
+const retro_variable kVariables[] = {
+    {kOptionScale, "Internal resolution (next game); 1x|2x|3x"},
+    {nullptr, nullptr},
+};
 
 std::vector<uint32_t> frame;
 std::vector<int16_t> silence;
@@ -139,6 +156,76 @@ std::filesystem::path StorageRoot() {
 std::filesystem::path storage_root;
 std::unique_ptr<xe::libretro::Session> session;
 bool logging_ready = false;
+// The loaded game, started at context_reset when the picture is the
+// frontend's Vulkan.
+std::string game_path;
+bool hw_video = false;
+unsigned resolution_scale = 1;
+
+void Message(const char* text) {
+  retro_message message = {text, 600};
+  environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+}
+
+unsigned ScaleOption() {
+  retro_variable variable = {kOptionScale, nullptr};
+  if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &variable) && variable.value) {
+    const int scale = std::atoi(variable.value);
+    if (scale >= 1 && unsigned(scale) <= kMaxScale) {
+      return unsigned(scale);
+    }
+  }
+  return 1;
+}
+
+xe::libretro::SessionPaths Paths() {
+  xe::libretro::SessionPaths paths;
+  paths.storage_root = storage_root;
+  paths.content_root = storage_root / "content";
+  paths.cache_root = storage_root / "cache_host";
+  return paths;
+}
+
+bool StartSession(std::unique_ptr<xe::ui::vulkan::VulkanProvider> provider) {
+  std::string error;
+  cvars::draw_resolution_scale_x = int32_t(resolution_scale);
+  cvars::draw_resolution_scale_y = int32_t(resolution_scale);
+  session = xe::libretro::Session::Start(Paths(), game_path,
+                                         std::move(provider), error);
+  if (!session) {
+    Log(RETRO_LOG_ERROR, "Could not start %s: %s", game_path.c_str(),
+        error.c_str());
+    return false;
+  }
+  Log(RETRO_LOG_INFO, "Started %s (%s)", game_path.c_str(),
+      hw_video ? "Vulkan" : "no picture");
+  return true;
+}
+
+// The frontend's device is ready: the game starts on it.
+void OnContextReset() {
+  if (session || game_path.empty()) {
+    return;
+  }
+  auto provider = xe::libretro::video::TakeProvider();
+  if (!provider) {
+    Message("Xenia: no Vulkan device the emulator can use");
+    return;
+  }
+  if (!StartSession(std::move(provider))) {
+    Message("Xenia: the game could not start (see the log)");
+  }
+}
+
+// The frontend takes its device away while the game runs: the emulator
+// cannot outlive it. The next context_reset starts the game again.
+void OnContextDestroy() {
+  if (session) {
+    Log(RETRO_LOG_WARN,
+        "The frontend took its Vulkan device away; the game stops");
+    session.reset();
+  }
+}
 
 }  // namespace
 
@@ -150,6 +237,8 @@ RETRO_API void retro_set_environment(retro_environment_t cb) {
   if (environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &logging)) {
     log_cb = logging.log;
   }
+  environ_cb(RETRO_ENVIRONMENT_SET_VARIABLES,
+             const_cast<retro_variable*>(kVariables));
 }
 
 RETRO_API void retro_set_video_refresh(retro_video_refresh_t cb) {
@@ -186,7 +275,9 @@ RETRO_API void retro_init() {
 }
 
 RETRO_API void retro_deinit() {
+  xe::libretro::video::Release();
   session.reset();
+  xe::libretro::video::Reset();
   if (logging_ready) {
     xe::ShutdownLogging();
     logging_ready = false;
@@ -210,8 +301,9 @@ RETRO_API void retro_get_system_av_info(retro_system_av_info* info) {
   std::memset(info, 0, sizeof(*info));
   info->geometry.base_width = kWidth;
   info->geometry.base_height = kHeight;
-  info->geometry.max_width = kWidth;
-  info->geometry.max_height = kHeight;
+  info->geometry.max_width = hw_video ? kMaxWidth * resolution_scale : kWidth;
+  info->geometry.max_height =
+      hw_video ? kMaxHeight * resolution_scale : kHeight;
   info->geometry.aspect_ratio = 16.0f / 9.0f;
   info->timing.fps = kFps;
   info->timing.sample_rate = kSampleRate;
@@ -232,17 +324,26 @@ RETRO_API bool retro_load_game(const retro_game_info* game) {
     return false;
   }
   session.reset();
-  xe::libretro::SessionPaths paths;
-  paths.storage_root = storage_root;
-  paths.content_root = storage_root / "content";
-  paths.cache_root = storage_root / "cache_host";
-  std::string error;
-  session = xe::libretro::Session::Start(paths, game->path, error);
-  if (!session) {
-    Log(RETRO_LOG_ERROR, "Could not start %s: %s", game->path, error.c_str());
+  game_path = game->path;
+  resolution_scale = ScaleOption();
+  xe::libretro::video::Callbacks callbacks;
+  callbacks.environment = environ_cb;
+  callbacks.refresh = video_cb;
+  callbacks.log = log_cb;
+  callbacks.on_context_reset = OnContextReset;
+  callbacks.on_context_destroy = OnContextDestroy;
+  hw_video = xe::libretro::video::Offer(callbacks);
+  if (hw_video) {
+    // The game starts once the frontend's device exists (context_reset).
+    Log(RETRO_LOG_INFO, "Vulkan picture, %ux internal resolution",
+        resolution_scale);
+    return true;
+  }
+  Log(RETRO_LOG_WARN, "The frontend has no Vulkan: the game runs unseen");
+  if (!StartSession(nullptr)) {
+    game_path.clear();
     return false;
   }
-  Log(RETRO_LOG_INFO, "Started %s", game->path);
   return true;
 }
 
@@ -252,7 +353,12 @@ RETRO_API bool retro_load_game_special(unsigned, const retro_game_info*,
 }
 
 RETRO_API void retro_unload_game() {
+  // The core's images go first: they keep guest output images (and so Xenia's
+  // device) referenced.
+  xe::libretro::video::Release();
   session.reset();
+  xe::libretro::video::Reset();
+  game_path.clear();
 #if defined(__GLIBC__)
   // A session frees a few hundred megabytes; give them back to the system
   // instead of keeping them in the allocator while Emutastic runs on.
@@ -264,7 +370,9 @@ RETRO_API void retro_run() {
   if (input_poll_cb) {
     input_poll_cb();
   }
-  if (video_cb) {
+  if (hw_video) {
+    xe::libretro::video::Frame(session ? session->presenter() : nullptr, kFps);
+  } else if (video_cb) {
     video_cb(frame.data(), kWidth, kHeight, kWidth * sizeof(uint32_t));
   }
   if (audio_batch_cb) {

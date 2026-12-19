@@ -1,9 +1,13 @@
 # Xenia for Emutastic: the libretro core and its test host.
 
 add_library(xenia-libretro SHARED
+  graphics_system.cc
+  graphics_system.h
   libretro_core.cc
   session.cc
   session.h
+  video.cc
+  video.h
 )
 # Xenia's modules, as the standalone app links them, without its window,
 # its own audio and input back ends, the debugger and Discord.
@@ -15,11 +19,13 @@ target_link_libraries(xenia-libretro PRIVATE
   xenia-cpu
   xenia-gpu
   xenia-gpu-null
+  xenia-gpu-vulkan
   xenia-hid
   xenia-hid-nop
   xenia-kernel
   xenia-patcher
   xenia-ui
+  xenia-ui-vulkan
   xenia-vfs
   aes_128
   capstone
@@ -57,6 +63,9 @@ if(UNIX AND NOT APPLE)
   set_property(TARGET xenia-libretro APPEND PROPERTY
     LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
 endif()
+target_include_directories(xenia-libretro PRIVATE
+  ${PROJECT_SOURCE_DIR}/third_party/Vulkan-Headers/include
+)
 xe_target_defaults(xenia-libretro)
 # The core's own copy of version.h (the app's target owns the shared one),
 # refreshed on every build so the reported commit is never stale.
@@ -75,7 +84,12 @@ target_include_directories(xenia-libretro BEFORE PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 add_executable(xfe-retro-host
+  host/hw_vulkan.cc
+  host/hw_vulkan.h
   host/xfe_retro_host.cc
+)
+target_include_directories(xfe-retro-host PRIVATE
+  ${PROJECT_SOURCE_DIR}/third_party/Vulkan-Headers/include
 )
 target_link_libraries(xfe-retro-host PRIVATE ${CMAKE_DL_LIBS})
 xe_target_defaults(xfe-retro-host)

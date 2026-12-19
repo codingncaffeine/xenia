@@ -15,8 +15,12 @@
 #include "xenia/apu/nop/nop_audio_system.h"
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
+#include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/null/null_graphics_system.h"
 #include "xenia/hid/nop/nop_hid.h"
+#include "xenia/libretro/graphics_system.h"
+#include "xenia/ui/vulkan/vulkan_presenter.h"
+#include "xenia/ui/vulkan/vulkan_provider.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/virtual_file_system.h"
 #include "xenia/xbox.h"
@@ -71,20 +75,35 @@ Session::~Session() {
   XELOGI("Xenia for Emutastic: emulator destroyed");
 }
 
-std::unique_ptr<Session> Session::Start(const SessionPaths& paths,
-                                        const std::filesystem::path& game,
-                                        std::string& error) {
+ui::vulkan::VulkanPresenter* Session::presenter() const {
+  if (!emulator_ || !has_vulkan_ || !emulator_->graphics_system()) {
+    return nullptr;
+  }
+  return static_cast<ui::vulkan::VulkanPresenter*>(
+      emulator_->graphics_system()->presenter());
+}
+
+std::unique_ptr<Session> Session::Start(
+    const SessionPaths& paths, const std::filesystem::path& game,
+    std::unique_ptr<ui::vulkan::VulkanProvider> provider, std::string& error) {
   std::unique_ptr<Session> session(new Session());
   session->emulator_ = std::make_unique<Emulator>(
       "", paths.storage_root, paths.content_root, paths.cache_root);
   Emulator& emulator = *session->emulator_;
+  session->has_vulkan_ = provider != nullptr;
+  // The factory runs once, inside Setup.
+  auto* pending_provider = &provider;
 
   X_STATUS result = emulator.Setup(
-      nullptr, nullptr, true, false,
+      nullptr, nullptr, true, session->has_vulkan_,
       [](cpu::Processor* processor) -> std::unique_ptr<apu::AudioSystem> {
         return std::make_unique<apu::nop::NopAudioSystem>(processor);
       },
-      []() -> std::unique_ptr<gpu::GraphicsSystem> {
+      [pending_provider]() -> std::unique_ptr<gpu::GraphicsSystem> {
+        if (*pending_provider) {
+          return std::make_unique<LibretroGraphicsSystem>(
+              std::move(*pending_provider));
+        }
         return std::make_unique<gpu::null::NullGraphicsSystem>();
       },
       [](ui::Window* window) {

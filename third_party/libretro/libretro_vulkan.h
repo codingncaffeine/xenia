@@ -24,7 +24,7 @@
 #define LIBRETRO_VULKAN_H__
 
 #include "libretro/libretro.h"
-#include "nv2a/vulkan/vk_loader.h"  /* vulkan.h without prototypes (Midway Verdant: the loader is opened at run time) */
+#include <vulkan/vulkan.h>
 
 #define RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION 5
 #define RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN_VERSION 2

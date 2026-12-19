@@ -32,6 +32,10 @@
 //   --wav FILE             the last game's audio as a 48 kHz stereo WAV
 //   --realtime             no faster than the core's frame rate
 //   --dump-maps DIR        copy /proc/self/smaps to DIR after each unload
+//   --no-hw-video          decline the core's Vulkan hardware rendering
+//   --validate             Vulkan validation layer on; exit 1 on any error
+// The core's Vulkan frames are taken as Emutastic for Linux takes them
+// (hw_vulkan.cc); each saved picture prints its mean brightness.
 // Buttons: a b x y l r l2 r2 l3 r3 start select up down left right.
 
 #include <algorithm>
@@ -64,6 +68,7 @@
 #endif
 
 #include "libretro/libretro.h"
+#include "xenia/libretro/host/hw_vulkan.h"
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb/stb_image_write.h"
@@ -143,6 +148,10 @@ std::vector<Press> presses;
 std::vector<std::pair<std::string, std::string>> options;
 bool options_changed = false;
 unsigned current_frame = 0;
+bool hw_allowed = true;
+bool read_back_this_frame = false;
+uint64_t hw_frames = 0;
+std::vector<uint8_t> hw_rgba;
 
 void CoreLog(retro_log_level level, const char* format, ...) {
   static const char* kLevels[] = {"debug", "info", "warn", "error"};
@@ -185,6 +194,19 @@ bool Environment(unsigned cmd, void* data) {
       *static_cast<bool*>(data) = options_changed;
       options_changed = false;
       return true;
+    case RETRO_ENVIRONMENT_SET_HW_RENDER:
+      return hw_allowed && hw_vulkan::OnSetHwRender(
+                               static_cast<retro_hw_render_callback*>(data));
+    case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+      return hw_allowed && hw_vulkan::OnSetNegotiation(data);
+    case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+      return hw_vulkan::GetInterface(static_cast<const void**>(data));
+    case RETRO_ENVIRONMENT_SET_GEOMETRY: {
+      const auto* g = static_cast<const retro_game_geometry*>(data);
+      std::printf("frame %u: geometry %ux%u, aspect %.4f\n", current_frame,
+                  g->base_width, g->base_height, g->aspect_ratio);
+      return true;
+    }
     case RETRO_ENVIRONMENT_GET_VARIABLE: {
       auto* variable = static_cast<retro_variable*>(data);
       for (const auto& [key, value] : options) {
@@ -203,7 +225,28 @@ bool Environment(unsigned cmd, void* data) {
 
 void Video(const void* data, unsigned width, unsigned height, size_t pitch) {
   ++video_calls;
-  if (!data || data == RETRO_HW_FRAME_BUFFER_VALID) {
+  if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+    if (!hw_vulkan::Frame(width, height, read_back_this_frame, hw_rgba)) {
+      ++dupe_frames;
+      return;
+    }
+    ++hw_frames;
+    if (read_back_this_frame) {
+      // RGBA to the XRGB8888 rows the software path keeps (B, G, R, X).
+      last_w = width;
+      last_h = height;
+      last_pitch = size_t(width) * 4;
+      last_frame.resize(hw_rgba.size());
+      for (size_t i = 0; i + 3 < hw_rgba.size(); i += 4) {
+        last_frame[i] = hw_rgba[i + 2];
+        last_frame[i + 1] = hw_rgba[i + 1];
+        last_frame[i + 2] = hw_rgba[i];
+        last_frame[i + 3] = 0xFF;
+      }
+    }
+    return;
+  }
+  if (!data) {
     ++dupe_frames;
     return;
   }
@@ -269,6 +312,21 @@ unsigned ButtonId(const std::string& name) {
     }
   }
   return ~0u;
+}
+
+// The mean of the last frame's R, G and B, 0-255.
+double MeanBrightness() {
+  if (last_frame.empty()) {
+    return -1.0;
+  }
+  uint64_t sum = 0;
+  for (unsigned y = 0; y < last_h; ++y) {
+    for (unsigned x = 0; x < last_w; ++x) {
+      const uint8_t* s = &last_frame[y * last_pitch + x * 4];
+      sum += unsigned(s[0]) + s[1] + s[2];
+    }
+  }
+  return double(sum) / (3.0 * last_w * last_h);
 }
 
 bool SavePng(const std::filesystem::path& path) {
@@ -448,7 +506,8 @@ int main(int argc, char** argv) {
                  "usage: xfe-retro-host CORE SYSTEM_DIR [GAME ...] [--frames "
                  "N] [--rounds N] [--reload-lib] [--check-teardown] "
                  "[--png-every K DIR] [--press BUTTON@A-B] [--option K=V] "
-                 "[--option@F K=V] [--reset@F] [--wav FILE] [--realtime]\n");
+                 "[--option@F K=V] [--reset@F] [--wav FILE] [--realtime] "
+                 "[--dump-maps DIR] [--no-hw-video] [--validate]\n");
     return 2;
   }
   const std::string core_path = argv[1];
@@ -457,6 +516,7 @@ int main(int argc, char** argv) {
   std::vector<std::string> games;
   unsigned frames = 600, rounds = 1, png_every = 0;
   bool reload_lib = false, check_teardown = false, realtime = false;
+  bool validate = false;
   std::filesystem::path png_dir, maps_dir;
   std::string wav_path;
   std::vector<unsigned> resets;
@@ -473,6 +533,10 @@ int main(int argc, char** argv) {
       check_teardown = true;
     } else if (a == "--realtime") {
       realtime = true;
+    } else if (a == "--no-hw-video") {
+      hw_allowed = false;
+    } else if (a == "--validate") {
+      validate = true;
     } else if (a == "--png-every" && i + 2 < argc) {
       png_every = unsigned(std::atoi(argv[++i]));
       png_dir = argv[++i];
@@ -541,12 +605,25 @@ int main(int argc, char** argv) {
         status = 1;
         break;
       }
+      // As Emutastic: the device after the load (context_reset in it).
+      if (hw_vulkan::Requested()) {
+        std::string error;
+        if (!hw_vulkan::Create(validate, error)) {
+          std::fprintf(stderr, "xfe-retro-host: Vulkan: %s\n", error.c_str());
+          core.unload_game();
+          hw_vulkan::Destroy();
+          status = 1;
+          break;
+        }
+      }
       retro_system_av_info av{};
       core.get_system_av_info(&av);
       std::printf("round %u, %s: %ux%u, %.3f fps, %.0f Hz\n", round,
                   game.c_str(), av.geometry.base_width, av.geometry.base_height,
                   av.timing.fps, av.timing.sample_rate);
       video_calls = dupe_frames = audio_frames = audio_nonzero = 0;
+      hw_frames = 0;
+      last_frame.clear();
       wav_samples.clear();
       const std::string stem = std::filesystem::path(game).stem().string();
       const auto t0 = std::chrono::steady_clock::now();
@@ -574,6 +651,8 @@ int main(int argc, char** argv) {
           std::printf("frame %u: option %s = %s\n", current_frame, key.c_str(),
                       value.c_str());
         }
+        read_back_this_frame =
+            png_every && (current_frame + 1) % png_every == 0;
         const auto c0 = std::chrono::steady_clock::now();
         core.run();
         slowest_ms =
@@ -584,7 +663,11 @@ int main(int argc, char** argv) {
           char name[64];
           std::snprintf(name, sizeof(name), "-r%u-%06u.png", round,
                         current_frame + 1);
-          SavePng(png_dir / (stem + name));
+          if (SavePng(png_dir / (stem + name))) {
+            std::printf("frame %u: %ux%u picture, mean brightness %.1f\n",
+                        current_frame + 1, last_w, last_h, MeanBrightness());
+          }
+          last_frame.clear();
         }
         if (realtime && av.timing.fps > 0) {
           std::this_thread::sleep_until(
@@ -598,13 +681,15 @@ int main(int argc, char** argv) {
               .count();
       std::printf(
           "  %u frames in %.2f s (%.1f fps, slowest %.1f ms); %llu video "
-          "calls (%llu repeated), last %ux%u; %llu audio frames, %llu "
-          "non-zero samples\n",
+          "calls (%llu Vulkan images, %llu repeated), last %ux%u; %llu audio "
+          "frames, %llu non-zero samples\n",
           frames, secs, secs > 0 ? frames / secs : 0.0, slowest_ms,
-          (unsigned long long)video_calls, (unsigned long long)dupe_frames,
-          last_w, last_h, (unsigned long long)audio_frames,
-          (unsigned long long)audio_nonzero);
+          (unsigned long long)video_calls, (unsigned long long)hw_frames,
+          (unsigned long long)dupe_frames, last_w, last_h,
+          (unsigned long long)audio_frames, (unsigned long long)audio_nonzero);
       core.unload_game();
+      // Emutastic's order: the game, then context_destroy and the device.
+      hw_vulkan::Destroy();
       if (reload_lib) {
         CloseCore(core);
       }
@@ -636,6 +721,13 @@ int main(int argc, char** argv) {
   PrintReport("after the core", end);
   if (!maps_dir.empty()) {
     DumpMaps(maps_dir / "maps-end.txt");
+  }
+  if (validate) {
+    std::printf("vulkan validation errors: %llu\n",
+                (unsigned long long)hw_vulkan::ValidationErrors());
+    if (hw_vulkan::ValidationErrors()) {
+      status = 1;
+    }
   }
   if (check_teardown && end.threads > baseline.threads) {
     std::fprintf(stderr,
