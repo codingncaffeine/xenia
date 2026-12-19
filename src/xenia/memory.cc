@@ -2136,15 +2136,12 @@ bool PhysicalHeap::Alloc(uint32_t size, uint32_t alignment,
   // Given the address we've reserved in the parent heap, pin that here.
   // Shouldn't be possible for it to be allocated already.
   const uint32_t address = heap_base_ + parent_address - parent_heap_start;
-  if ((address + host_address_offset_) % alignment != 0) {
-    XELOGE(
-        "PhysicalHeap::Alloc translated address {:08X} misaligned "
-        "(alignment {:08X}, physical base offset {:08X})",
-        address, alignment, parent_heap_start);
-    parent_heap_->Release(parent_address);
-    return false;
-  }
-  if (!BaseHeap::AllocFixed(address, size, alignment, allocation_type,
+  // The alignment asked for is the physical address's, which the parent
+  // heap has already given. In 0xE0000000 the virtual address is 4 KB off
+  // the physical one, so it is not aligned past the page there (unless the
+  // host emulates that offset), and the 360 does not ask it to be: pin it
+  // at page alignment.
+  if (!BaseHeap::AllocFixed(address, size, page_size_, allocation_type,
                             protect)) {
     XELOGE(
         "PhysicalHeap::Alloc unable to pin physical memory in physical heap");
@@ -2181,16 +2178,14 @@ bool PhysicalHeap::AllocFixed(uint32_t base_address, uint32_t size,
   // Shouldn't be possible for it to be allocated already.
   const uint32_t address =
       heap_base_ + parent_base_address - GetPhysicalAddress(heap_base_);
-  if ((address + host_address_offset_) % alignment != 0) {
-    XELOGE(
-        "PhysicalHeap::AllocFixed translated address {:08X} misaligned "
-        "(alignment {:08X}, physical base offset {:08X})",
-        address, alignment, GetPhysicalAddress(heap_base_));
-    parent_heap_->Release(parent_base_address);
-    return false;
-  }
-  if (!BaseHeap::AllocFixed(address, size, alignment, allocation_type,
-                            protect)) {
+  // The alignment asked for is the physical address's, which the parent
+  // heap has already checked. In 0xE0000000 the virtual address is 4 KB off
+  // the physical one, so it is not aligned past the page there (unless the
+  // host emulates that offset), and the 360 does not ask it to be: pin it
+  // at page alignment.
+  // The parent rounded the size up to the alignment; pin the same pages.
+  if (!BaseHeap::AllocFixed(address, xe::align(size, alignment), page_size_,
+                            allocation_type, protect)) {
     XELOGE(
         "PhysicalHeap::AllocFixed unable to pin physical memory in physical "
         "heap");
@@ -2233,15 +2228,12 @@ bool PhysicalHeap::AllocRange(uint32_t low_address, uint32_t high_address,
   // Shouldn't be possible for it to be allocated already.
   const uint32_t address =
       heap_base_ + parent_address - GetPhysicalAddress(heap_base_);
-  if ((address + host_address_offset_) % alignment != 0) {
-    XELOGE(
-        "PhysicalHeap::AllocRange translated address {:08X} misaligned "
-        "(alignment {:08X}, physical base offset {:08X})",
-        address, alignment, GetPhysicalAddress(heap_base_));
-    parent_heap_->Release(parent_address);
-    return false;
-  }
-  if (!BaseHeap::AllocFixed(address, size, alignment, allocation_type,
+  // The alignment asked for is the physical address's, which the parent
+  // heap has already given. In 0xE0000000 the virtual address is 4 KB off
+  // the physical one, so it is not aligned past the page there (unless the
+  // host emulates that offset), and the 360 does not ask it to be: pin it
+  // at page alignment.
+  if (!BaseHeap::AllocFixed(address, size, page_size_, allocation_type,
                             protect)) {
     XELOGE(
         "PhysicalHeap::AllocRange unable to pin physical memory in physical "
