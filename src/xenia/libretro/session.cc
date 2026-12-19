@@ -16,9 +16,9 @@
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/null/null_graphics_system.h"
-#include "xenia/hid/nop/nop_hid.h"
 #include "xenia/libretro/audio.h"
 #include "xenia/libretro/graphics_system.h"
+#include "xenia/libretro/input.h"
 #include "xenia/ui/vulkan/vulkan_presenter.h"
 #include "xenia/ui/vulkan/vulkan_provider.h"
 #include "xenia/vfs/devices/host_path_device.h"
@@ -108,7 +108,7 @@ std::unique_ptr<Session> Session::Start(
       },
       [](ui::Window* window) {
         std::vector<std::unique_ptr<hid::InputDriver>> drivers;
-        drivers.emplace_back(hid::nop::Create(window, 0));
+        drivers.emplace_back(input::CreateDriver(window, 0));
         return drivers;
       });
   if (XFAILED(result)) {

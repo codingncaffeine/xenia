@@ -3,6 +3,8 @@
 add_library(xenia-libretro SHARED
   audio.cc
   audio.h
+  input.cc
+  input.h
   graphics_system.cc
   graphics_system.h
   libretro_core.cc
@@ -22,7 +24,6 @@ target_link_libraries(xenia-libretro PRIVATE
   xenia-gpu-null
   xenia-gpu-vulkan
   xenia-hid
-  xenia-hid-nop
   xenia-kernel
   xenia-patcher
   xenia-ui

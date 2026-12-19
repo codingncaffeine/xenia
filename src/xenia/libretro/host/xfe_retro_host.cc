@@ -25,7 +25,12 @@
 //                          process had before the first game
 //   --png-every K DIR      save every K-th frame as
 //                          DIR/<game>-r<round>-NNNNNN.png
-//   --press BUTTON@A-B     hold BUTTON on pad 1 from frame A to frame B
+//   --press [pN:]INPUT[=V]@A-B
+//                          hold INPUT on pad N (default 1) from frame A to
+//                          frame B: a button (a, b, ..., l2, r2: =V is its
+//                          analog value, 0-32767) or a stick axis (lx, ly,
+//                          rx, ry: =V required, -32768-32767)
+// The core's rumble changes are printed ("rumble: frame F port P ...").
 //   --option KEY=VALUE     a core option's value
 //   --option@F KEY=VALUE   change an option before frame F
 //   --reset@F              retro_reset before frame F
@@ -141,7 +146,11 @@ std::vector<int16_t> wav_samples;
 bool keep_wav = false;
 
 struct Press {
+  unsigned port;
+  bool axis;  // id is RETRO_DEVICE_ID_ANALOG_X/Y, index is the stick
+  unsigned index;
   unsigned id;
+  int value;  // a button's analog value, or the axis's
   unsigned from, to;
 };
 std::vector<Press> presses;
@@ -162,6 +171,8 @@ void CoreLog(retro_log_level level, const char* format, ...) {
   std::vfprintf(stderr, format, args);
   va_end(args);
 }
+
+bool SetRumble(unsigned port, retro_rumble_effect effect, uint16_t strength);
 
 bool Environment(unsigned cmd, void* data) {
   switch (cmd) {
@@ -189,6 +200,9 @@ bool Environment(unsigned cmd, void* data) {
     case RETRO_ENVIRONMENT_SET_VARIABLES:
     case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
     case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+      return true;
+    case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE:
+      static_cast<retro_rumble_interface*>(data)->set_rumble_state = SetRumble;
       return true;
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
       *static_cast<bool*>(data) = options_changed;
@@ -275,17 +289,89 @@ void AudioSample(int16_t left, int16_t right) {
 
 void InputPoll() {}
 
-int16_t InputState(unsigned port, unsigned device, unsigned, unsigned id) {
-  if (port != 0 || device != RETRO_DEVICE_JOYPAD) {
-    return 0;
-  }
+int16_t InputState(unsigned port, unsigned device, unsigned index,
+                   unsigned id) {
   for (const Press& press : presses) {
-    if (press.id == id && current_frame >= press.from &&
-        current_frame <= press.to) {
-      return 1;
+    if (press.port != port || current_frame < press.from ||
+        current_frame > press.to) {
+      continue;
+    }
+    if (press.axis) {
+      if (device == RETRO_DEVICE_ANALOG && index == press.index &&
+          id == press.id) {
+        return int16_t(press.value);
+      }
+    } else if (id == press.id) {
+      if (device == RETRO_DEVICE_JOYPAD) {
+        return 1;
+      }
+      if (device == RETRO_DEVICE_ANALOG &&
+          index == RETRO_DEVICE_INDEX_ANALOG_BUTTON) {
+        return int16_t(press.value);
+      }
     }
   }
   return 0;
+}
+
+bool SetRumble(unsigned port, retro_rumble_effect effect, uint16_t strength) {
+  std::printf("rumble: frame %u port %u %s %u\n", current_frame, port + 1,
+              effect == RETRO_RUMBLE_STRONG ? "strong" : "weak",
+              unsigned(strength));
+  return true;
+}
+
+unsigned ButtonId(const std::string& name);
+
+// [pN:]NAME[=VALUE]@A-B, see the usage at the top.
+bool ParsePress(const std::string& spec, Press& press) {
+  std::string rest = spec;
+  press.port = 0;
+  if (rest.size() > 3 && rest[0] == 'p' && rest[2] == ':') {
+    press.port = unsigned(rest[1] - '1');
+    if (press.port > 3) {
+      return false;
+    }
+    rest = rest.substr(3);
+  }
+  const auto at = rest.find('@');
+  const auto dash = rest.find('-', at);
+  if (at == std::string::npos || dash == std::string::npos) {
+    return false;
+  }
+  std::string name = rest.substr(0, at);
+  bool has_value = false;
+  press.value = 0x7FFF;
+  if (const auto eq = name.find('='); eq != std::string::npos) {
+    press.value = std::atoi(name.c_str() + eq + 1);
+    has_value = true;
+    name.resize(eq);
+  }
+  static const std::pair<const char*, std::pair<unsigned, unsigned>> kAxes[] = {
+      {"lx", {RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X}},
+      {"ly", {RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y}},
+      {"rx", {RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X}},
+      {"ry", {RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y}}};
+  press.axis = false;
+  for (const auto& [n, axis] : kAxes) {
+    if (name == n) {
+      if (!has_value) {
+        return false;
+      }
+      press.axis = true;
+      press.index = axis.first;
+      press.id = axis.second;
+    }
+  }
+  if (!press.axis) {
+    press.id = ButtonId(name);
+    if (press.id == ~0u) {
+      return false;
+    }
+  }
+  press.from = unsigned(std::atoi(rest.c_str() + at + 1));
+  press.to = unsigned(std::atoi(rest.c_str() + dash + 1));
+  return true;
 }
 
 unsigned ButtonId(const std::string& name) {
@@ -510,12 +596,13 @@ int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IOLBF, 0);
 #endif
   if (argc < 3) {
-    std::fprintf(stderr,
-                 "usage: xfe-retro-host CORE SYSTEM_DIR [GAME ...] [--frames "
-                 "N] [--rounds N] [--reload-lib] [--check-teardown] "
-                 "[--png-every K DIR] [--press BUTTON@A-B] [--option K=V] "
-                 "[--option@F K=V] [--reset@F] [--wav FILE] [--realtime] "
-                 "[--dump-maps DIR] [--no-hw-video] [--validate]\n");
+    std::fprintf(
+        stderr,
+        "usage: xfe-retro-host CORE SYSTEM_DIR [GAME ...] [--frames "
+        "N] [--rounds N] [--reload-lib] [--check-teardown] "
+        "[--png-every K DIR] [--press [pN:]INPUT[=V]@A-B] [--option K=V] "
+        "[--option@F K=V] [--reset@F] [--wav FILE] [--realtime] "
+        "[--dump-maps DIR] [--no-hw-video] [--validate]\n");
     return 2;
   }
   const std::string core_path = argv[1];
@@ -550,16 +637,12 @@ int main(int argc, char** argv) {
       png_dir = argv[++i];
     } else if (a == "--press" && i + 1 < argc) {
       const std::string spec = argv[++i];
-      const auto at = spec.find('@');
-      const auto dash = spec.find('-', at);
-      if (at == std::string::npos || dash == std::string::npos ||
-          ButtonId(spec.substr(0, at)) == ~0u) {
+      Press press{};
+      if (!ParsePress(spec, press)) {
         std::fprintf(stderr, "xfe-retro-host: bad --press %s\n", spec.c_str());
         return 2;
       }
-      presses.push_back({ButtonId(spec.substr(0, at)),
-                         unsigned(std::atoi(spec.c_str() + at + 1)),
-                         unsigned(std::atoi(spec.c_str() + dash + 1))});
+      presses.push_back(press);
     } else if (a.rfind("--option@", 0) == 0 && i + 1 < argc) {
       option_changes.emplace_back(unsigned(std::atoi(a.c_str() + 9)),
                                   argv[++i]);

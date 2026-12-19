@@ -14,6 +14,7 @@
 // the guest's frames; without it the game runs with a black picture. There
 // is no sound yet (phase 3).
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -35,6 +36,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #include "xenia/libretro/audio.h"
+#include "xenia/libretro/input.h"
 #include "xenia/libretro/session.h"
 #include "xenia/libretro/video.h"
 #include "xenia/ui/vulkan/vulkan_provider.h"
@@ -66,11 +68,18 @@ retro_environment_t environ_cb = nullptr;
 retro_video_refresh_t video_cb = nullptr;
 retro_audio_sample_batch_t audio_batch_cb = nullptr;
 retro_input_poll_t input_poll_cb = nullptr;
+retro_input_state_t input_state_cb = nullptr;
+retro_set_rumble_state_t rumble_cb = nullptr;
 retro_log_printf_t log_cb = nullptr;
 
 const char kOptionScale[] = "xenia_resolution_scale";
+const char kOptionControllers[] = "xenia_controllers";
+const char kOptionGuideChord[] = "xenia_guide_chord";
 const retro_variable kVariables[] = {
     {kOptionScale, "Internal resolution (next game); 1x|2x|3x"},
+    {kOptionControllers, "Controllers connected; 1|2|3|4"},
+    {kOptionGuideChord,
+     "Guide button: hold Select + Start for a second; enabled|disabled"},
     {nullptr, nullptr},
 };
 
@@ -180,6 +189,73 @@ unsigned ScaleOption() {
   return 1;
 }
 
+const char* OptionValue(const char* key) {
+  retro_variable variable = {key, nullptr};
+  if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &variable)) {
+    return variable.value;
+  }
+  return nullptr;
+}
+
+// Read at load and whenever the frontend changes an option: plugging pads in
+// and out works while the game runs.
+xe::libretro::input::PollOptions input_options;
+
+void ReadInputOptions() {
+  if (const char* value = OptionValue(kOptionControllers)) {
+    const int count = std::atoi(value);
+    input_options.connected =
+        unsigned(std::clamp(count, 1, int(xe::libretro::input::kPorts)));
+  }
+  if (const char* value = OptionValue(kOptionGuideChord)) {
+    input_options.guide_chord = std::strcmp(value, "disabled") != 0;
+  }
+}
+
+// The 360 pad's names for the RetroPad's inputs, on every port.
+void SetInputDescriptors() {
+  struct Name {
+    unsigned device, index, id;
+    const char* text;
+  };
+  static constexpr Name kNames[] = {
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "D-Pad Up"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "D-Pad Down"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-Pad Left"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-Pad Right"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "A"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "B"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "X"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "Y"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Left Bumper"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Right Bumper"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Left Trigger"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Right Trigger"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Left Stick Press"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3, "Right Stick Press"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Back"},
+      {RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start"},
+      {RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+       RETRO_DEVICE_ID_ANALOG_X, "Left Stick X"},
+      {RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+       RETRO_DEVICE_ID_ANALOG_Y, "Left Stick Y"},
+      {RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+       RETRO_DEVICE_ID_ANALOG_X, "Right Stick X"},
+      {RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+       RETRO_DEVICE_ID_ANALOG_Y, "Right Stick Y"},
+  };
+  constexpr size_t kTotal = xe::libretro::input::kPorts * std::size(kNames);
+  static retro_input_descriptor descriptors[kTotal + 1] = {};
+  size_t n = 0;
+  for (unsigned port = 0; port < xe::libretro::input::kPorts; ++port) {
+    for (const Name& name : kNames) {
+      descriptors[n++] = {port, name.device, name.index, name.id, name.text};
+    }
+  }
+  descriptors[n] = {};
+  environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
+}
+
 xe::libretro::SessionPaths Paths() {
   xe::libretro::SessionPaths paths;
   paths.storage_root = storage_root;
@@ -193,6 +269,7 @@ bool StartSession(std::unique_ptr<xe::ui::vulkan::VulkanProvider> provider) {
   cvars::draw_resolution_scale_x = int32_t(resolution_scale);
   cvars::draw_resolution_scale_y = int32_t(resolution_scale);
   xe::libretro::audio::Reset();
+  xe::libretro::input::Reset(rumble_cb);
   session = xe::libretro::Session::Start(Paths(), game_path,
                                          std::move(provider), error);
   if (!session) {
@@ -254,7 +331,9 @@ RETRO_API void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) {
 RETRO_API void retro_set_input_poll(retro_input_poll_t cb) {
   input_poll_cb = cb;
 }
-RETRO_API void retro_set_input_state(retro_input_state_t) {}
+RETRO_API void retro_set_input_state(retro_input_state_t cb) {
+  input_state_cb = cb;
+}
 
 RETRO_API void retro_init() {
 #if XE_ARCH_AMD64
@@ -326,6 +405,12 @@ RETRO_API bool retro_load_game(const retro_game_info* game) {
   session.reset();
   game_path = game->path;
   resolution_scale = ScaleOption();
+  ReadInputOptions();
+  SetInputDescriptors();
+  retro_rumble_interface rumble{};
+  rumble_cb = environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)
+                  ? rumble.set_rumble_state
+                  : nullptr;
   xe::libretro::video::Callbacks callbacks;
   callbacks.environment = environ_cb;
   callbacks.refresh = video_cb;
@@ -384,6 +469,8 @@ RETRO_API void retro_unload_game() {
   xe::libretro::video::Release();
   session.reset();
   xe::libretro::video::Reset();
+  // No motor is left running after the game.
+  xe::libretro::input::Reset(rumble_cb);
   game_path.clear();
 #if defined(__GLIBC__)
   // A session frees a few hundred megabytes; give them back to the system
@@ -396,6 +483,12 @@ RETRO_API void retro_run() {
   if (input_poll_cb) {
     input_poll_cb();
   }
+  bool options_changed = false;
+  if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &options_changed) &&
+      options_changed) {
+    ReadInputOptions();
+  }
+  xe::libretro::input::Poll(input_state_cb, rumble_cb, input_options);
   if (hw_video) {
     xe::libretro::video::Frame(session ? session->presenter() : nullptr, kFps);
   } else if (video_cb) {
