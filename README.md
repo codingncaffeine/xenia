@@ -41,6 +41,19 @@ Progress follows the plan below, one phase at a time.
 Linux comes first, then Windows. There is no macOS version, because Xenia
 has none.
 
+## Following Xenia Canary
+
+The core is built from Xenia Canary's code and follows Canary as its
+developers update it. Every Monday a workflow
+([Follow Canary](.github/workflows/Follow_canary.yml)) tries merging Canary's
+latest commits into this branch and flags any conflict. Each merge is then
+built and tested with real games before it is pushed. Our changes to Canary's
+own files are listed in [docs/emutastic-patches.md](docs/emutastic-patches.md).
+
+Canary's game patches and compatibility list are not copied here. Emutastic
+downloads them from Canary's own repositories, so they stay current without a
+new core.
+
 ## What it can't do
 
 Xenia has no save states, so save slots, rewind and run-ahead are turned off

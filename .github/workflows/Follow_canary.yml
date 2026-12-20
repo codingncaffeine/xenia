@@ -1,0 +1,61 @@
+name: Follow Canary
+
+# Every Monday: tries merging Xenia Canary's latest work into the emutastic branch, without pushing anything.
+# A conflict fails the run, so GitHub emails the owner ("Run failed"); the run's summary lists the conflicting
+# files, marking those our own changes touch (docs/emutastic-patches.md). A clean merge passes, with the number
+# of commits waiting in the summary. The merge itself is done on a workstation with tools/follow-canary.sh,
+# which builds and tests with real games.
+
+on:
+  schedule:
+    - cron: '17 14 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  try-merge:
+    name: Try merging Canary
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the emutastic branch
+        uses: actions/checkout@v6
+        with:
+          ref: emutastic
+          fetch-depth: 0
+
+      - name: Try the merge
+        run: |-
+          git config user.name "follow-canary"
+          git config user.email "follow-canary@users.noreply.github.com"
+          git remote add upstream https://github.com/xenia-canary/xenia-canary.git
+          git fetch -q upstream canary_experimental
+          count=$(git rev-list --count HEAD..upstream/canary_experimental)
+          upstream=$(git rev-parse --short upstream/canary_experimental)
+          if [ "$count" -eq 0 ]; then
+            echo "Up to date with Xenia Canary ($upstream)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if git merge -q --no-edit upstream/canary_experimental; then
+            echo "$count Xenia Canary commits (up to $upstream) merge without conflicts: run tools/follow-canary.sh." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "## Merging Xenia Canary conflicts"
+            echo
+            echo "$count new commits, up to $upstream. Conflicting files:"
+            echo
+            for f in $(git diff --name-only --diff-filter=U); do
+              if grep -qF "$(basename "$f")" docs/emutastic-patches.md; then
+                echo "- \`$f\` (one of our changes, see docs/emutastic-patches.md)"
+              else
+                echo "- \`$f\`"
+              fi
+            done
+            echo
+            echo "Run \`tools/follow-canary.sh\` on the workstation: it stops at the conflict on the branch"
+            echo "\`canary-sync\`. Re-apply our change on Canary's new code, then gate and push."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          git merge --abort
+          exit 1
