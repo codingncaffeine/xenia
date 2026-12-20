@@ -124,7 +124,7 @@ const retro_variable kVariables[] = {
 std::vector<uint32_t> frame;
 
 const char kLibraryVersion[] =
-    "0.0.0 (" XE_BUILD_BRANCH "@" XE_BUILD_COMMIT_SHORT ")";
+    "0.0.1 (" XE_BUILD_BRANCH "@" XE_BUILD_COMMIT_SHORT ")";
 
 void Log(retro_log_level level, const char* format, ...) {
   char text[1024];
